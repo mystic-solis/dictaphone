@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.rune.dictaphone"
+    android:versionCode="1"
+    android:versionName="0.1.0">
+
+    <uses-sdk
+        android:minSdkVersion="26"
+        android:targetSdkVersion="35" />
+
+    <!-- Запись с микрофона. На Android 6+ выдаётся пользователем в рантайме. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <application
+        android:label="Диктофон"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:hasCode="true">
+        <uses-library
+            android:name="androidx.window.extensions"
+            android:required="false" />
+        <activity
+            android:name="dev.rune.dictaphone.MainActivity"
+            android:exported="true"
+            android:hardwareAccelerated="false"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection">
+            <meta-data
+                android:name="dev.rune.lib_name"
+                android:value="dictaphone" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name="dev.rune.RuneClipboardProvider"
+            android:authorities="dev.rune.dictaphone.rune.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
+            android:name="dev.rune.RuneShareProvider"
+            android:authorities="dev.rune.dictaphone.rune.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

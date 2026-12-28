@@ -1,0 +1,1871 @@
+//! UI приложения (Rune): мобильный макет «Диктофон v6» — вкладки «Общее» и «Записи»,
+//! визуализация записи (сфера/волна/нет), всплывающая живая расшифровка, плеер с волной
+//! и настройками (темы, визуализация, язык, распознавание, проект).
+
+use std::path::PathBuf;
+
+use rune::tok::type_;
+use rune::{
+    Color, Cursor, Cx, Drag, El, LineCap, Phase, ScrollSpec, Shape, TextStyle, Tx, canvas,
+    canvas_with, col, el, row, spacer, text, text_input,
+};
+
+use crate::app::State;
+use crate::asr::LANGS;
+use crate::audio;
+use crate::store::{self, Item};
+use crate::vis::VisMode;
+
+// ---------------------------------------------------------------------------
+// Палитры тем (строгие: один акцентный тон + нейтрали)
+// ---------------------------------------------------------------------------
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: 1.0,
+    }
+}
+
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a,
+    }
+}
+
+/// Цвета текущей темы.
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub bg: Color,
+    pub surface: Color,
+    pub surface2: Color,
+    pub border: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub accent2: Color,
+    pub danger: Color,
+    pub ok: Color,
+}
+
+/// Палитра по идентификатору темы: neon (Тёмная), light, graphite, mint.
+pub fn palette(theme: &str) -> Pal {
+    match theme {
+        "light" => Pal {
+            bg: rgb(244, 245, 248),
+            surface: rgb(255, 255, 255),
+            surface2: rgb(236, 238, 243),
+            border: rgba(15, 20, 40, 0.10),
+            text: rgb(20, 24, 34),
+            muted: rgb(102, 110, 126),
+            accent: rgb(47, 111, 228),
+            accent2: rgb(90, 140, 240),
+            danger: rgb(217, 59, 65),
+            ok: rgb(46, 158, 122),
+        },
+        "graphite" => Pal {
+            bg: rgb(14, 15, 17),
+            surface: rgb(23, 24, 27),
+            surface2: rgb(33, 35, 39),
+            border: rgba(255, 255, 255, 0.09),
+            text: rgb(236, 238, 242),
+            muted: rgb(144, 150, 161),
+            accent: rgb(154, 167, 184),
+            accent2: rgb(185, 196, 211),
+            danger: rgb(229, 72, 77),
+            ok: rgb(111, 181, 154),
+        },
+        "mint" => Pal {
+            bg: rgb(7, 17, 14),
+            surface: rgb(13, 26, 21),
+            surface2: rgb(19, 38, 30),
+            border: rgba(255, 255, 255, 0.08),
+            text: rgb(232, 243, 238),
+            muted: rgb(127, 154, 144),
+            accent: rgb(63, 174, 143),
+            accent2: rgb(92, 195, 166),
+            danger: rgb(229, 72, 77),
+            ok: rgb(122, 201, 168),
+        },
+        _ => Pal {
+            bg: rgb(7, 8, 11),
+            surface: rgb(19, 22, 29),
+            surface2: rgb(27, 31, 41),
+            border: rgba(255, 255, 255, 0.08),
+            text: rgb(238, 241, 246),
+            muted: rgb(138, 145, 160),
+            accent: rgb(79, 142, 247),
+            accent2: rgb(111, 168, 255),
+            danger: rgb(229, 72, 77),
+            ok: rgb(88, 184, 154),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Типографика и иконки
+// ---------------------------------------------------------------------------
+
+const T_H1: TextStyle = TextStyle::new(19.0, 700.0);
+const T_H2: TextStyle = TextStyle::new(15.0, 600.0);
+const T_BODY: TextStyle = TextStyle::new(14.0, 400.0);
+const T_LABEL: TextStyle = TextStyle::new(12.0, 500.0);
+const T_CAP: TextStyle = TextStyle::new(10.5, 600.0);
+const T_TIMER: TextStyle = TextStyle::new(38.0, 500.0).mono();
+const T_MONO: TextStyle = TextStyle::new(13.0, 500.0).mono();
+
+const IC_MIC: &str = "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3ZM5 11a7 7 0 0 0 14 0M12 18v3";
+const IC_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18ZM12 7v5l3 2";
+const IC_FOLDER: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
+const IC_PLUS: &str = "M12 5v14M5 12h14";
+const IC_PENCIL: &str = "M4 20l4.2-1L19 8.2 15.8 5 5 15.8zM13.6 7.2l3.2 3.2";
+const IC_GEAR: &str = "M12 15a3 3 0 1 0 0-6a3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z";
+const IC_CLOSE: &str = "M6 6l12 12M18 6L6 18";
+const IC_SEARCH: &str = "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14ZM20 20l-3.5-3.5";
+const IC_COPY: &str = "M8 8h11v12H8zM5 16V6a2 2 0 0 1 2-2h9";
+const IC_TRASH: &str = "M4 7h16M9 7V5h6v2M6.5 7l1 13h9l1-13M10 11v6M14 11v6";
+const IC_REFRESH: &str = "M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7";
+const IC_IMPORT: &str = "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14";
+const IC_SCAN: &str = "M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2M4 12h16";
+const IC_STAR: &str = "M12 2l2.2 7.8L22 12l-7.8 2.2L12 22l-2.2-7.8L2 12l7.8-2.2z";
+
+fn icon_stroke(d: &str, color: Color, size: f32) -> El {
+    canvas(
+        Shape::new()
+            .view_box(24.0, 24.0)
+            .stroke_svg(d, 1.8, LineCap::Round, color),
+    )
+    .size(size, size)
+}
+
+fn icon_fill(d: &str, color: Color, size: f32) -> El {
+    canvas(Shape::new().view_box(24.0, 24.0).fill_svg(d, color)).size(size, size)
+}
+
+const PLAY_D: &str = "M8 5.5v13l10-6.5z";
+const PAUSE_D: &str = "M7 5.5h3.4v13H7zM13.6 5.5H17v13h-3.4z";
+const STOP_D: &str = "M7 7h10v10H7z";
+
+fn disc(color: Color, size: f32) -> El {
+    let r = size / 2.0;
+    canvas(Shape::new().rounded_rect([0.0, 0.0, size, size], r, color)).size(size, size)
+}
+
+// ---------------------------------------------------------------------------
+// Форматирование
+// ---------------------------------------------------------------------------
+
+/// "1:23" или "1:02:03".
+pub fn fmt_duration(secs: f32) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// "0:12.3" для идущей записи.
+pub fn fmt_elapsed(secs: f32) -> String {
+    let tenths = (secs.max(0.0) * 10.0) as u64;
+    let m = tenths / 600;
+    let s = (tenths % 600) as f32 / 10.0;
+    format!("{m}:{s:04.1}")
+}
+
+/// "28.12.2026 18:40" по локальному времени.
+pub fn fmt_date(unix: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(unix, 0)
+        .single()
+        .map(|d| d.format("%d.%m.%Y %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Склонение слова «слово» по числу.
+pub fn plural_words(n: usize) -> &'static str {
+    let n100 = n % 100;
+    let n10 = n % 10;
+    if (11..=14).contains(&n100) {
+        "слов"
+    } else if n10 == 1 {
+        "слово"
+    } else if (2..=4).contains(&n10) {
+        "слова"
+    } else {
+        "слов"
+    }
+}
+
+fn snippet(text: &str, max_chars: usize) -> String {
+    let clean: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    if clean.len() > max_chars {
+        format!("{}…", clean[..max_chars].iter().collect::<String>())
+    } else {
+        clean.into_iter().collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Кнопки
+// ---------------------------------------------------------------------------
+
+fn icon_btn(key: impl Into<String>, d: &str, pal: Pal) -> El {
+    el()
+        .key(key.into())
+        .role("button")
+        .label("Кнопка")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(36.0, 36.0)
+        .center()
+        .radius(10.0)
+        .fill(pal.surface)
+        .border(1.0, pal.border)
+        .hover_fill(pal.surface2)
+        .press_fill(pal.surface2)
+        .child(icon_stroke(d, pal.muted, 18.0))
+}
+
+fn btn(key: impl Into<String>, label: &str, primary: bool, pal: Pal) -> El {
+    let (fill, ink) = if primary {
+        (pal.accent, Color::WHITE)
+    } else {
+        (pal.surface2, pal.text)
+    };
+    el()
+        .key(key.into())
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(32.0)
+        .px(12.0)
+        .center()
+        .radius(9.0)
+        .fill(fill)
+        .border(1.0, if primary { pal.accent } else { pal.border })
+        .hover_fill(if primary { pal.accent.brightness(1.08) } else { pal.hover() })
+        .press_fill(if primary { pal.accent.brightness(0.92) } else { pal.surface2 })
+        .child(text(label).font(T_LABEL).color(ink))
+}
+
+fn chip(key: impl Into<String>, label: &str, active: bool, pal: Pal) -> El {
+    let (fill, ink, border) = if active {
+        (pal.accent, Color::WHITE, pal.accent)
+    } else {
+        (pal.surface, pal.muted, pal.border)
+    };
+    el()
+        .key(key.into())
+        .role("option")
+        .label(label.to_string())
+        .checked(active)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(11.0)
+        .center()
+        .radius(999.0)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(if active { pal.accent.brightness(1.06) } else { pal.surface2 })
+        .press_fill(if active { pal.accent.brightness(0.94) } else { pal.surface2 })
+        .child(text(label).font(T_LABEL).color(ink))
+}
+
+impl Pal {
+    fn hover(self) -> Color {
+        Color {
+            r: self.surface2.r * 1.1,
+            g: self.surface2.g * 1.1,
+            b: self.surface2.b * 1.1,
+            a: 1.0,
+        }
+    }
+}
+
+/// «Стекло»: размытие фона + полупрозрачная заливка (сила размытия из настроек).
+fn frost(e: El, blur: f32, tint: Color) -> El {
+    if blur > 0.5 {
+        // заливка тем прозрачнее, чем сильнее блюр — иначе «стекло» перекрывает размытие
+        let k = (1.0 - (blur / 160.0).min(0.45)).max(0.45);
+        e.backdrop_blur(blur).fill(tint.alpha(tint.a * k))
+    } else {
+        e.fill(tint)
+    }
+}
+
+/// Строка настройки: подпись · [−] значение [+] (шаговый регулятор).
+fn stepper(
+    key: &'static str,
+    label: &str,
+    value: String,
+    pal: Pal,
+    dec: impl Fn(&mut State) + 'static,
+    inc: impl Fn(&mut State) + 'static,
+) -> El {
+    let btn = |k: String, glyph: &'static str, f: Box<dyn Fn(&mut State)>| -> El {
+        el()
+            .key(k)
+            .role("button")
+            .label(if glyph == "−" { "Уменьшить" } else { "Увеличить" })
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .size(28.0, 28.0)
+            .center()
+            .radius(8.0)
+            .fill(pal.surface2)
+            .border(1.0, pal.border)
+            .hover_fill(pal.surface2.brightness(1.15))
+            .child(text(glyph).font(T_LABEL).color(pal.text))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                f(s);
+                s.persist_settings();
+                tx.instant();
+            })
+    };
+    row()
+        .key(format!("{key}-row"))
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(text(label.to_string()).font(T_LABEL).color(pal.text).grow(1.0))
+        .child(btn(format!("{key}-dec"), "−", Box::new(dec)))
+        .child(
+            el().w(48.0).center().child(text(value).font(T_MONO).color(pal.text)),
+        )
+        .child(btn(format!("{key}-inc"), "+", Box::new(inc)))
+}
+
+/// Строка настройки + пояснение, за что отвечает параметр.
+fn stepper_hint(
+    key: &'static str,
+    label: &str,
+    value: String,
+    pal: Pal,
+    dec: impl Fn(&mut State) + 'static,
+    inc: impl Fn(&mut State) + 'static,
+    hint: &'static str,
+) -> El {
+    col()
+        .key(format!("{key}-cell"))
+        .w_full()
+        .gap(1.0)
+        .child(stepper(key, label, value, pal, dec, inc))
+        .child(
+            el()
+                .px(2.0)
+                .w_full()
+                .child(text(hint.to_string()).font(T_LABEL).color(pal.muted)),
+        )
+}
+
+fn section(label: &str, pal: Pal) -> El {
+    el()
+        .w_full()
+        .pt(6.0)
+        .child(text(label.to_uppercase()).font(T_CAP).color(pal.muted))
+}
+
+// ---------------------------------------------------------------------------
+// Шапка, проекты
+// ---------------------------------------------------------------------------
+
+fn tab_btn(idx: usize, label: &'static str, d: &'static str, active: bool, pal: Pal) -> El {
+    let ink = if active { pal.text } else { pal.muted };
+    el()
+        .key(format!("tab-{idx}"))
+        .role("tab")
+        .label(label)
+        .checked(active)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(32.0)
+        .px(12.0)
+        .gap(6.0)
+        .items_center()
+        .justify_center()
+        .radius(10.0)
+        .fill(if active { pal.accent.alpha(0.16) } else { Color::TRANSPARENT })
+        .border(1.0, if active { pal.accent.alpha(0.45) } else { Color::TRANSPARENT })
+        .hover_fill(pal.surface2)
+        .child(icon_stroke(d, ink, 14.0))
+        .child(text(label).font(T_LABEL).color(ink))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.set_tab(idx);
+            if idx == 0 {
+                // на вкладке «Общее» прокрутить полосу проектов к активному чипу
+                tx.scroll_into_view(format!("proj-wrap-{}", s.project));
+            }
+            tx.instant();
+        })
+}
+
+fn header(s: &State, pal: Pal, show_tabs: bool) -> El {
+    let logo_shape = Shape::new()
+        .view_box(24.0, 24.0)
+        .fill_svg(IC_STAR, pal.accent);
+    let logo = el()
+        .size(36.0, 36.0)
+        .center()
+        .radius(10.0)
+        .fill(pal.surface2)
+        .child(canvas(logo_shape).size(20.0, 20.0));
+    // Невидимая распорка той же ширины, что логотип, — чтобы вкладки стояли ровно по центру.
+    // (обычный `spacer()` растягивается флексом — берём фиксированный el)
+    let balance = el().w(36.0).h(36.0);
+    let mut r = row().key("header").w_full().gap(10.0).items_center().child(logo);
+    if show_tabs {
+        r = r.child(spacer()).child(
+            row()
+                .key("tabs-inline")
+                .gap(2.0)
+                .padding(3.0)
+                .radius(13.0)
+                .fill(pal.surface.alpha(0.85))
+                .border(1.0, pal.border)
+                .child(tab_btn(0, "Общее", IC_MIC, s.tab == 0, pal))
+                .child(tab_btn(1, "Записи", IC_CLOCK, s.tab == 1, pal))
+                .child(tab_btn(2, "Настройки", IC_GEAR, s.tab == 2, pal)),
+        ).child(spacer()).child(balance);
+    } else {
+        r = r.child(spacer());
+    }
+    r
+}
+
+fn projects_row(s: &State, pal: Pal) -> El {
+    // Чипы проектов — в горизонтально прокручиваемой полосе (можно листать мышью/пальцем);
+    // «+ Папка…» и карандаш остаются на месте справа.
+    let mut chips = row()
+        .key("projects")
+        .w_full()
+        .h(32.0)
+        .gap(8.0)
+        .items_center()
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .scroll_edge_fade(26.0);
+    for (i, p) in s.projects.iter().enumerate() {
+        let name = store::project_name(p);
+        let active = i == s.project;
+        let key = format!("proj-{i}");
+        let label = name.clone();
+        let mut ch = chip(key, "", active, pal);
+        if active {
+            ch = ch.child(icon_stroke(IC_FOLDER, Color::WHITE, 14.0));
+        }
+        ch = ch.child(
+            text(label)
+                .font(T_LABEL)
+                .color(if active { Color::WHITE } else { pal.muted }),
+        );
+        chips = chips.child(
+            el()
+                .key(format!("proj-wrap-{i}"))
+                .shrink()
+                .child(ch.on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.switch_project(i);
+                    tx.instant();
+                })),
+        );
+    }
+    let chips_scroll = el()
+        .key("projects-scroll")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .child(chips);
+    let add_chip = chip("proj-add", "+ Папка…", false, pal)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.pick_project(tx);
+            tx.instant();
+        });
+    let pencil = el()
+        .key("proj-edit")
+        .role("button")
+        .label("Переименовать или удалить проект")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .size(28.0, 28.0)
+        .center()
+        .radius(8.0)
+        .fill(Color::TRANSPARENT)
+        .hover_fill(pal.surface2)
+        .child(icon_stroke(IC_PENCIL, pal.muted, 15.0))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.begin_edit_project(s.project);
+            tx.instant();
+        });
+    let chips_row = row()
+        .key("projects-row")
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(chips_scroll)
+        .child(add_chip)
+        .child(pencil);
+
+    let mut block = col().key("projects-block").w_full().gap(6.0).child(chips_row);
+
+    if let Some(idx) = s.editing_project {
+        let mut edit_row = row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text_input(&s.project_name_edit, type_::BODY)
+                    .key("proj-rename")
+                    .label("Новое имя проекта")
+                    .single_line()
+                    .color(pal.text)
+                    .h(32.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(8.0)
+                    .fill(pal.surface)
+                    .border(1.0, pal.border)
+                    .on_edit(|s: &mut State| &mut s.project_name_edit)
+                    .on_submit(|s: &mut State, tx: &mut Tx| {
+                        s.commit_edit_project();
+                        tx.instant();
+                    }),
+            )
+            .child(btn("proj-save", "Сохранить", true, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                s.commit_edit_project();
+                tx.instant();
+            }))
+            .child(btn("proj-del", "Удалить", false, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                s.delete_project(idx);
+                tx.instant();
+            }))
+            .child(btn("proj-cancel", "Отмена", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                s.cancel_edit_project();
+                tx.instant();
+            }));
+        block = block.child(el().w_full().grow(1.0).child(edit_row));
+    }
+
+    if let Some(edit) = &s.new_project {
+        let row_new = row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text_input(edit, type_::BODY)
+                    .key("proj-new")
+                    .label("Имя папки проекта")
+                    .single_line()
+                    .placeholder("Например, Встречи", pal.muted)
+                    .color(pal.text)
+                    .h(32.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(8.0)
+                    .fill(pal.surface)
+                    .border(1.0, pal.border)
+                    .on_edit(|s: &mut State| s.new_project.as_mut().unwrap())
+                    .on_submit(|s: &mut State, tx: &mut Tx| {
+                        s.create_project_from_input();
+                        tx.instant();
+                    }),
+            )
+            .child(btn("proj-new-ok", "Создать", true, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                s.create_project_from_input();
+                tx.instant();
+            }))
+            .child(btn("proj-new-cancel", "Отмена", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                s.cancel_new_project();
+                tx.instant();
+            }));
+        block = block.child(el().w_full().grow(1.0).child(row_new));
+    }
+
+    block
+}
+
+// ---------------------------------------------------------------------------
+// Вкладка «Общее»: визуализация, таймер, живая расшифровка, кнопки записи
+// ---------------------------------------------------------------------------
+
+fn home_page(s: &State, pal: Pal) -> El {
+    let recording = s.is_recording();
+    let paused = s.is_rec_paused();
+    let elapsed = s.recording.as_ref().map(|r| r.elapsed).unwrap_or(0.0);
+
+    let mut page = col().key("page-home").w_full().grow(1.0).min_h(0.0).gap(6.0).items_center();
+
+    // визуализация теперь фон всего экрана (без рамки); здесь только резерв высоты,
+    // чтобы таймер и кнопки стояли на своих местах поверх частиц
+    if s.vis_mode != VisMode::None {
+        page = page.child(spacer().grow(1.0).min_h(0.0));
+    } else {
+        page = page.child(spacer().h(120.0));
+    }
+
+    // таймер + статус
+    page = page.child(
+        text(fmt_elapsed(if recording { elapsed } else { 0.0 }))
+            .font(T_TIMER)
+            .color(if recording { pal.text } else { pal.muted }),
+    );
+    let (dot_col, status) = if recording && !paused {
+        (pal.accent, "Идёт запись")
+    } else if recording && paused {
+        (pal.muted, "Пауза")
+    } else {
+        (pal.muted, "Готов к записи")
+    };
+    page = page.child(
+        row()
+            .gap(7.0)
+            .center_y()
+            .child(disc(dot_col, 8.0))
+            .child(text(status).font(T_LABEL).color(pal.muted)),
+    );
+
+    page = page.child(spacer().grow(1.0).min_h(8.0));
+
+    // живaя расшифровка — всплывающая карточка над кнопкой
+    if recording {
+        let live_text = s
+            .live
+            .as_ref()
+            .map(|l| l.text.trim().to_string())
+            .unwrap_or_default();
+        let empty = live_text.is_empty();
+        let shown = if empty { "Слушаю…".to_string() } else { live_text };
+        let card = col()
+            .key("live-card")
+            .w(390.0)
+            .px(12.0)
+            .py(9.0)
+            .radius(14.0)
+            .border(1.5, pal.accent.alpha(0.65))
+            .child(
+                text(shown)
+                    .font(T_BODY)
+                    .color(if empty { pal.muted } else { pal.text })
+                    .wrap()
+                    .max_lines(5),
+            );
+        page = page.child(frost(card, s.blur, pal.surface.alpha(0.72)));
+    } else {
+        page = page.child(spacer().h(64.0));
+    }
+
+    // кнопки управления записью
+    let icon: El = if recording && !paused {
+        icon_fill(PAUSE_D, pal.accent, 26.0)
+    } else if recording && paused {
+        icon_fill(PLAY_D, pal.accent, 28.0)
+    } else {
+        icon_stroke(IC_MIC, pal.accent, 26.0)
+    };
+    let rec_btn = el()
+        .key("rec-btn")
+        .role("button")
+        .label(if recording { "Пауза / продолжить запись" } else { "Начать запись" })
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(70.0, 70.0)
+        .center()
+        .radius(35.0)
+        .fill(Color::TRANSPARENT)
+        .border(2.0, pal.accent)
+        .hover_fill(pal.accent.alpha(0.10))
+        .press_fill(pal.accent.alpha(0.16))
+        .child(icon)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.toggle_record();
+            tx.instant();
+        });
+
+    let mut controls = row().key("controls").gap(16.0).items_center().justify_center().child(rec_btn);
+    if recording {
+        let id = s.recording.as_ref().map(|r| r.id.clone()).unwrap_or_default();
+        let stop_shape = Shape::new()
+            .view_box(24.0, 24.0)
+            .fill_svg(STOP_D, pal.accent);
+        let _ = id;
+        controls = controls.child(
+            el()
+                .key("stop-btn")
+                .role("button")
+                .label("Остановить и сохранить запись")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(52.0, 52.0)
+                .center()
+                .radius(14.0)
+                .fill(pal.accent.alpha(0.10))
+                .border(1.5, pal.accent.alpha(0.55))
+                .hover_fill(pal.accent.alpha(0.18))
+                .press_fill(pal.accent.alpha(0.24))
+                .child(canvas(stop_shape).size(18.0, 18.0))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.stop_recording();
+                    tx.instant();
+                }),
+        );
+    }
+    page = page.child(controls);
+
+    if !recording {
+        page = page.child(
+            text("Нажмите, чтобы начать запись")
+                .font(T_LABEL)
+                .color(pal.muted),
+        );
+    }
+
+    if let Some(scan) = &s.scan {
+        page = page.child(
+            text(format!("Сканирование: {} ({}/{})", scan.name, scan.done, scan.total))
+                .font(T_LABEL)
+                .color(pal.muted)
+                .truncate(),
+        );
+    }
+
+    page
+}
+
+// ---------------------------------------------------------------------------
+// Вкладка «Записи»: поиск + список
+// ---------------------------------------------------------------------------
+
+fn item_card(s: &State, item: &Item, pal: Pal) -> El {
+    let id = item.id.clone();
+    let title = item.title.clone();
+    let mut meta = format!("{} · {}", fmt_duration(item.duration), fmt_date(item.created_at));
+    let tr = item.transcript();
+    if let Some(tr) = tr {
+        let words = tr.text.split_whitespace().count();
+        if words > 0 {
+            meta.push_str(&format!(" · {words} {}", plural_words(words)));
+        }
+    }
+    let snippet_text = match tr {
+        Some(tr) if !tr.text.trim().is_empty() => snippet(&tr.text, 110),
+        _ => "Текста нет".to_string(),
+    };
+    let busy = s.jobs.contains_key(&item.id);
+    let err = s.errors.get(&item.id).cloned();
+
+    let mut body = col()
+        .w_full()
+        .gap(3.0)
+        .child(text(title).font(T_H2).color(pal.text).truncate())
+        .child(text(meta).font(T_LABEL).color(pal.muted).truncate())
+        .child(
+            text(if busy {
+                "распознаётся…".to_string()
+            } else {
+                snippet_text
+            })
+            .font(T_BODY)
+            .color(if tr.is_some() && !busy { pal.muted } else { pal.muted })
+            .truncate(),
+        );
+    if let Some(e) = err {
+        body = body.child(text(format!("Ошибка: {e}")).font(T_LABEL).color(pal.danger).truncate());
+    }
+
+    el()
+        .key(format!("card-{id}"))
+        .role("option")
+        .label(item.title.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .radius(14.0)
+        .fill(pal.surface)
+        .border(1.0, pal.border)
+        .hover_fill(pal.surface2)
+        .press_fill(pal.surface2)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.open_detail(&id);
+            tx.instant();
+        })
+        .child(body)
+}
+
+fn records_page(s: &State, pal: Pal) -> El {
+    let mut page = col().key("page-records").w_full().grow(1.0).min_h(0.0).gap(10.0);
+
+    page = page.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .px(10.0)
+            .h(40.0)
+            .radius(12.0)
+            .fill(pal.surface)
+            .border(1.0, pal.border)
+            .child(icon_stroke(IC_SEARCH, pal.muted, 16.0))
+            .child(
+                text_input(&s.search, type_::BODY)
+                    .key("search")
+                    .label("Поиск по записям")
+                    .single_line()
+                    .placeholder("Поиск по названию и тексту…", pal.muted)
+                    .color(pal.text)
+                    .h(32.0)
+                    .grow(1.0)
+                    .px(0.0)
+                    .py(4.0)
+                    .fill(Color::TRANSPARENT)
+                    .on_edit(|s: &mut State| &mut s.search),
+            ),
+    );
+
+    let items = s.filtered();
+    let mut list = col().key("list").w_full().gap(8.0).px(0.0).py(2.0);
+    if items.is_empty() {
+        list = list.child(
+            el().w_full().pt(30.0).center().child(
+                text(if s.items.is_empty() {
+                    "Записей пока нет — начните запись или импортируйте файл"
+                } else {
+                    "Ничего не найдено"
+                })
+                .font(T_BODY)
+                .color(pal.muted),
+            ),
+        );
+    } else {
+        for it in &items {
+            list = list.child(item_card(s, it, pal));
+        }
+    }
+    page = page.child(
+        col()
+            .key("list-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(list),
+    );
+    page
+}
+
+// ---------------------------------------------------------------------------
+// Нижнее плавающее меню (2 вкладки)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "android")]
+fn tab_bar(s: &State, pal: Pal) -> El {
+    row()
+        .key("tabbar-wrap")
+        .w_full()
+        .items_center()
+        .justify_center()
+        .pb(10.0)
+        .child(frost(
+            row()
+                .key("tabbar")
+                .gap(3.0)
+                .padding(4.0)
+                .radius(16.0)
+                .border(1.0, pal.border)
+                .child(tab_btn(0, "Общее", IC_MIC, s.tab == 0, pal))
+                .child(tab_btn(1, "Записи", IC_CLOCK, s.tab == 1, pal))
+                .child(tab_btn(2, "Настройки", IC_GEAR, s.tab == 2, pal)),
+            s.blur,
+            pal.surface.alpha(0.80),
+        ))
+}
+
+// ---------------------------------------------------------------------------
+// Шторка записи (плеер с волной + текст)
+// ---------------------------------------------------------------------------
+
+fn waveform_el(s: &State, pal: Pal) -> El {
+    let peaks: Vec<f32> = s
+        .player
+        .as_ref()
+        .map(|p| p.waveform().to_vec())
+        .unwrap_or_default();
+    let progress = s.player.as_ref().map(|p| p.progress()).unwrap_or(0.0);
+    let accent = pal.accent;
+    let accent2 = pal.accent2;
+    let muted = pal.muted;
+    let wf = canvas_with(move |[w, h], _scale| {
+        let mut sh = Shape::new();
+        let n = peaks.len().max(1);
+        let step = w / n as f32;
+        let bw = (step * 0.62).max(1.4);
+        let mid = h / 2.0;
+        for (i, &pk) in peaks.iter().enumerate() {
+            let bh = (pk * (h - 12.0)).max(3.0);
+            let x = i as f32 * step + (step - bw) / 2.0;
+            let played = (i as f32 + 0.5) / n as f32 <= progress;
+            let col = if played {
+                let k = i as f32 / n as f32;
+                Color {
+                    r: accent.r + (accent2.r - accent.r) * k,
+                    g: accent.g + (accent2.g - accent.g) * k,
+                    b: accent.b + (accent2.b - accent.b) * k,
+                    a: 0.95,
+                }
+            } else {
+                muted.alpha(0.36)
+            };
+            sh = sh.rounded_rect([x, mid - bh / 2.0, bw, bh], bw / 2.0, col);
+        }
+        if progress > 0.0005 {
+            let px = (progress * w).clamp(1.5, w - 1.5);
+            sh = sh.rounded_rect([px - 1.0, 2.0, 2.0, h - 4.0], 1.0, Color::WHITE.alpha(0.85));
+        }
+        sh
+    });
+    wf.key("wave")
+        .w_full()
+        .h(64.0)
+        .radius(12.0)
+        .fill(pal.bg)
+        .border(1.0, pal.border)
+        .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if matches!(d.phase, Phase::Down | Phase::Move) && d.w > 0.0 {
+                if let Some(p) = &s.player {
+                    p.seek_frac((d.x / d.w).clamp(0.0, 1.0));
+                }
+                tx.instant();
+            }
+        })
+}
+
+fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
+    let id = item.id.clone();
+    let player = s.player.as_ref();
+    let playing = player.is_some_and(|p| p.is_playing());
+    let pos = player.map(|p| p.position()).unwrap_or(0.0);
+    let dur = player.map(|p| p.duration()).unwrap_or(item.duration);
+    let speed = player.map(|p| p.speed()).unwrap_or(1.0);
+
+    let tr = item.transcript();
+    let has_text = tr.is_some_and(|t| !t.text.trim().is_empty());
+    let words = tr.map(|t| t.text.split_whitespace().count()).unwrap_or(0);
+    let lang_name = tr
+        .and_then(|t| LANGS.iter().find(|(c, _)| *c == t.lang).map(|(_, n)| *n))
+        .unwrap_or("—");
+    let meta = format!(
+        "{} · {} · {} · {}",
+        fmt_duration(item.duration),
+        fmt_date(item.created_at),
+        store::project_name(&s.project_root()),
+        if words > 0 {
+            format!("{words} {}", plural_words(words))
+        } else {
+            "текста нет".to_string()
+        }
+    );
+
+    // шапка
+    let mut sheet_body = col().w_full().gap(12.0);
+    sheet_body = sheet_body.child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(text(item.title.clone()).font(T_H1).color(pal.text).grow(1.0).truncate())
+            .child(
+                icon_btn("detail-close", IC_CLOSE, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                    s.close_detail();
+                    tx.instant();
+                }),
+            ),
+    );
+    sheet_body = sheet_body.child(text(meta).font(T_LABEL).color(pal.muted).truncate());
+
+    // заголовок-переименование
+    sheet_body = sheet_body.child(
+        text_input(&s.title_edit, type_::BODY)
+            .key("detail-title")
+            .label("Название записи")
+            .single_line()
+            .color(pal.text)
+            .h(32.0)
+            .px(8.0)
+            .py(5.0)
+            .radius(8.0)
+            .fill(pal.surface2)
+            .border(1.0, pal.border)
+            .on_edit(|s: &mut State| &mut s.title_edit),
+    );
+
+    // плеер: кнопка · −5с/+5с · время
+    let play_icon = if playing {
+        icon_fill(PAUSE_D, Color::WHITE, 18.0)
+    } else {
+        icon_fill(PLAY_D, Color::WHITE, 20.0)
+    };
+    let id_play = id.clone();
+    let pbtn = el()
+        .key("p-toggle")
+        .role("button")
+        .label(if playing { "Пауза" } else { "Слушать" })
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(44.0, 44.0)
+        .center()
+        .radius(22.0)
+        .fill(pal.accent)
+        .hover_fill(pal.accent.brightness(1.08))
+        .press_fill(pal.accent.brightness(0.92))
+        .child(play_icon)
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.toggle_play(&id_play);
+            tx.instant();
+        });
+
+    let skip = |sp: f32| -> El {
+        el()
+            .key(format!("skip-{sp}"))
+            .role("button")
+            .label(if sp < 0.0 { "Назад на 5 секунд" } else { "Вперёд на 5 секунд" })
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .size(34.0, 34.0)
+            .center()
+            .radius(10.0)
+            .fill(pal.surface2)
+            .border(1.0, pal.border)
+            .hover_fill(pal.surface2.brightness(1.15))
+            .child(text(if sp < 0.0 { "−5с" } else { "+5с" }).font(T_LABEL).color(pal.text))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(p) = &s.player {
+                    p.seek_by(sp);
+                }
+                tx.instant();
+            })
+    };
+
+    sheet_body = sheet_body.child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(pbtn)
+            .child(skip(-5.0))
+            .child(skip(5.0))
+            .child(spacer())
+            .child(
+                text(format!("{} / {}", fmt_duration(pos), fmt_duration(dur)))
+                    .font(T_MONO)
+                    .color(pal.text),
+            ),
+    );
+
+    sheet_body = sheet_body.child(waveform_el(s, pal));
+
+    // скорости
+    let mut speeds = row().w_full().gap(5.0).center_y();
+    speeds = speeds.child(text("Скорость").font(T_LABEL).color(pal.muted));
+    for sp in [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
+        let active = (speed - sp).abs() < 0.01;
+        let label = if (sp.fract()).abs() < 0.001 {
+            format!("{}×", sp as i32)
+        } else {
+            format!("{sp}×")
+        };
+        speeds = speeds.child(
+            chip(format!("spd-{sp}"), &label, active, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(p) = &s.player {
+                    p.set_speed(sp);
+                }
+                s.notify(format!("Скорость {label}"));
+                tx.instant();
+            }),
+        );
+    }
+    sheet_body = sheet_body.child(speeds);
+
+    // действия
+    let id_retranscribe = id.clone();
+    let busy = s.jobs.contains_key(&id);
+    let stage = s.jobs.get(&id).map(|j| (j.stage.clone(), j.frac));
+    let text_for_copy = tr.map(|t| t.text.clone()).unwrap_or_default();
+    let id_delete = id.clone();
+    let mut actions = row().w_full().gap(6.0).flex_wrap();
+    actions = actions.child(
+        if busy {
+            btn("d-cancel", "Отменить распознавание", false, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                s.cancel_job(&id_retranscribe);
+                tx.instant();
+            })
+        } else {
+            btn("d-retranscribe", "Перетранскрибировать", false, pal).child(icon_stroke(IC_REFRESH, pal.muted, 14.0))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.start_transcribe(&id_retranscribe);
+                    tx.instant();
+                })
+        },
+    );
+    actions = actions.child(
+        btn("d-copy", "Копировать", false, pal)
+            .child(icon_stroke(IC_COPY, pal.muted, 14.0))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.copy(text_for_copy.clone());
+                s.notify("Текст скопирован");
+                tx.instant();
+            }),
+    );
+    actions = actions.child(
+        btn("d-delete", "Удалить", false, pal)
+            .child(icon_stroke(IC_TRASH, pal.danger, 14.0))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.delete_item(&id_delete);
+                s.close_detail();
+                s.notify("Запись удалена");
+                tx.instant();
+            }),
+    );
+    sheet_body = sheet_body.child(actions);
+
+    if busy {
+        let (st, frac) = stage.unwrap_or(("распознаётся…".into(), None));
+        let pct = frac.map(|f| format!(" · {}%", (f * 100.0).round() as i32)).unwrap_or_default();
+        sheet_body = sheet_body.child(text(format!("{st}{pct}")).font(T_LABEL).color(pal.accent));
+    }
+
+    sheet_body = sheet_body.child(section(&format!("Текст · {lang_name}"), pal));
+    if has_text {
+        let body_text = tr.map(|t| t.text.clone()).unwrap_or_default();
+        sheet_body = sheet_body.child(
+            col()
+                .key("detail-text")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(text(body_text).font(T_BODY).color(pal.text).wrap().selectable(true)),
+        );
+    } else {
+        sheet_body = sheet_body.child(
+            text("Текста ещё нет. Нажмите «Перетранскрибировать» — распознавание идёт на устройстве, без интернета.")
+                .font(T_BODY)
+                .color(pal.muted)
+                .wrap(),
+        );
+    }
+
+    // scrim + сама шторка
+    let mut scrim = el()
+        .key("scrim-detail")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.55))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.close_detail();
+            tx.instant();
+        });
+    scrim = scrim.child(frost(
+        el()
+            .key("detail-sheet")
+            .pin(Some(0.0), Some(40.0), Some(0.0), Some(0.0))
+            .border(1.0, pal.border)
+            .radius(20.0)
+            .px(18.0)
+            .pt(14.0)
+            .pb(14.0)
+            .child(sheet_body),
+        s.blur,
+        pal.surface.alpha(0.74),
+    ));
+    scrim
+}
+
+// ---------------------------------------------------------------------------
+// Шторка настроек
+// ---------------------------------------------------------------------------
+
+fn theme_card(id: &'static str, name: &str, active: bool, pal: Pal, own: Pal) -> El {
+    let sw = |c: Color| -> El { canvas(Shape::new().rounded_rect([0.0, 0.0, 14.0, 14.0], 4.0, c)).size(14.0, 14.0) };
+    el()
+        .key(format!("theme-{id}"))
+        .role("option")
+        .label(name)
+        .checked(active)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .px(10.0)
+        .py(9.0)
+        .gap(7.0)
+        .radius(14.0)
+        .fill(pal.surface2)
+        .border(if active { 1.5 } else { 1.0 }, if active { pal.accent } else { pal.border })
+        .hover_fill(pal.surface2.brightness(1.12))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.set_theme(id);
+            tx.instant();
+        })
+        .child(
+            row()
+                .gap(4.0)
+                .child(sw(own.bg))
+                .child(sw(own.surface))
+                .child(sw(own.accent))
+                .child(sw(own.accent2)),
+        )
+        .child(text(name).font(T_LABEL).color(pal.text))
+}
+
+fn settings_page(s: &State, pal: Pal) -> El {
+    let mut body = col().w_full().gap(10.0);
+
+    // раскладка (на десктопе): обычная или длинный режим
+    #[cfg(not(target_os = "android"))]
+    {
+        body = body.child(section("Раскладка окна", pal));
+        body = body.child(
+            col().w_full().gap(6.0)
+                .child(row().gap(6.0)
+                    .child(chip("wide-off", "Обычная", !s.wide, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                        s.set_wide(false);
+                        tx.instant();
+                    }))
+                    .child(chip("wide-on", "Длинный режим", s.wide, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                        s.set_wide(true);
+                        tx.instant();
+                    })))
+                .child(text("Длинный режим: «Общее» слева, «Записи» и «Настройки» — вкладками справа (окно шире 700 pt).")
+                    .font(T_LABEL).color(pal.muted).wrap()),
+        );
+    }
+
+    // темы
+    body = body.child(section("Тема оформления", pal));
+    let t_row = |a: (&'static str, &str), b: (&'static str, &str)| -> El {
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(theme_card(a.0, a.1, s.theme == a.0, pal, palette(a.0)))
+            .child(theme_card(b.0, b.1, s.theme == b.0, pal, palette(b.0)))
+    };
+    body = body.child(t_row(("neon", "Тёмная"), ("light", "Светлая")));
+    body = body.child(t_row(("graphite", "Графит"), ("mint", "Мята")));
+
+    // визуализация
+    body = body.child(section("Визуализация", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text("Анимация при записи").font(T_LABEL).color(pal.text))
+            .child(
+                row()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        chip("vis-sphere", "Сфера", s.vis_mode == VisMode::Sphere, pal)
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.set_vis(VisMode::Sphere);
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        chip("vis-dots", "Сфера динамическая", s.vis_mode == VisMode::DotSphere, pal)
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.set_vis(VisMode::DotSphere);
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        chip("vis-none", "Нет", s.vis_mode == VisMode::None, pal)
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.set_vis(VisMode::None);
+                                tx.instant();
+                            }),
+                    ),
+            ),
+    );
+    // живое мини-превью: видно, как параметры влияют на визуализацию
+    if s.vis_mode != VisMode::None {
+        body = body.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    el()
+                        .w(152.0)
+                        .h(152.0)
+                        .radius(18.0)
+                        .clip_soft(18.0)
+                        .border(1.0, pal.border)
+                        .child(el().w(152.0).h(152.0).pixels(&s.preview)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(4.0)
+                        .child(text("Превью").font(T_LABEL).color(pal.text))
+                        .child(
+                            text("Живой просмотр: крутите параметры — сразу видно результат.".to_string())
+                                .font(T_LABEL)
+                                .color(pal.muted)
+                                .wrap(),
+                        ),
+                ),
+        );
+    }
+
+    // экспорт/импорт настроек сферы (JSON)
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .child(
+                btn("vis-export", "Экспорт настроек сферы", false, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| s.export_vis(tx),
+                ),
+            )
+            .child(
+                btn("vis-import", "Импорт настроек сферы", false, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| s.import_vis(tx),
+                ),
+            ),
+    );
+    // параметры выбранной визуализации (без верхних ограничений — только разумный минимум)
+    if s.vis_mode == VisMode::Sphere {
+        body = body.child(section("Настройки сферы", pal));
+        let sp = s.sphere;
+        body = body.child(col().w_full().gap(4.0)
+            .child(stepper("sp-count", "Точек", format!("{:.0}", sp.count), pal,
+                |s| s.sphere.count = (s.sphere.count - 250.0).max(0.0),
+                |s| s.sphere.count = (s.sphere.count + 250.0).max(0.0)))
+            .child(stepper("sp-size", "Размер сферы", format!("{:.2}", sp.size), pal,
+                |s| s.sphere.size = (s.sphere.size - 0.02).max(0.0),
+                |s| s.sphere.size = (s.sphere.size + 0.02).max(0.0)))
+            .child(stepper("sp-dot", "Размер частиц", format!("{:.2}", sp.dot), pal,
+                |s| s.sphere.dot = (s.sphere.dot - 0.1).max(0.0),
+                |s| s.sphere.dot = (s.sphere.dot + 0.1).max(0.0)))
+            .child(stepper("sp-bright", "Яркость", format!("{:.2}", sp.bright), pal,
+                |s| s.sphere.bright = (s.sphere.bright - 0.1).max(0.0),
+                |s| s.sphere.bright = (s.sphere.bright + 0.1).max(0.0)))
+            .child(stepper("sp-spin", "Вращение", format!("{:.2}", sp.spin), pal,
+                |s| s.sphere.spin -= 0.02,
+                |s| s.sphere.spin += 0.02))
+            .child(stepper("sp-wob", "Дрожание частиц", format!("{:.3}", sp.wobble), pal,
+                |s| s.sphere.wobble = (s.sphere.wobble - 0.015).max(0.0),
+                |s| s.sphere.wobble = (s.sphere.wobble + 0.015).max(0.0)))
+            .child(stepper("sp-bass", "Раздувание басом", format!("{:.2}", sp.bass), pal,
+                |s| s.sphere.bass = (s.sphere.bass - 0.04).max(0.0),
+                |s| s.sphere.bass = (s.sphere.bass + 0.04).max(0.0)))
+            .child(stepper("sp-react", "Чувствительность", format!("{:.2}", sp.react), pal,
+                |s| s.sphere.react = (s.sphere.react - 0.25).max(0.0),
+                |s| s.sphere.react = (s.sphere.react + 0.25).max(0.0)))
+            .child(row().w_full().gap(6.0).items_center()
+                .child(spacer())
+                .child(btn("sp-reset", "Сбросить", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                    s.sphere = crate::vis::SphereParams::default();
+                    s.persist_settings();
+                    tx.instant();
+                }))));
+    }
+    if s.vis_mode == VisMode::DotSphere {
+        body = body.child(section("Настройки динамической сферы", pal));
+        let d = s.dot_sphere;
+        // дыхание: вкл/выкл
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(text("Дыхание".to_string()).font(T_LABEL).color(pal.text))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .flex_wrap()
+                        .child(
+                            chip("ds-breath-on", "Вкл", d.animate_breath, pal).on_press(
+                                |s: &mut State, tx: &mut Tx| {
+                                    s.dot_sphere.animate_breath = true;
+                                    s.persist_settings();
+                                    tx.instant();
+                                },
+                            ),
+                        )
+                        .child(
+                            chip("ds-breath-off", "Выкл", !d.animate_breath, pal).on_press(
+                                |s: &mut State, tx: &mut Tx| {
+                                    s.dot_sphere.animate_breath = false;
+                                    s.persist_settings();
+                                    tx.instant();
+                                },
+                            ),
+                        ),
+                ),
+        );
+        // цвет сферы
+        let mut cchips = row().gap(6.0).flex_wrap();
+        for (hexv, cname) in [
+            (0u32, "Авто"),
+            (0xF2F6FF, "Белый"),
+            (0x6FA8FF, "Голубой"),
+            (0xB48CFF, "Сиреневый"),
+            (0x7FE8C8, "Мятный"),
+            (0xFF8FB3, "Розовый"),
+            (0xFFD166, "Золотой"),
+        ] {
+            cchips = cchips.child(
+                chip(format!("ds-col-{hexv}"), cname, d.color_hex == hexv, pal).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.dot_sphere.color_hex = hexv;
+                        s.persist_settings();
+                        tx.instant();
+                    },
+                ),
+            );
+        }
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(text("Цвет".to_string()).font(T_LABEL).color(pal.text))
+                .child(cchips),
+        );
+        body = body.child(col().w_full().gap(8.0)
+            .child(stepper_hint("ds-count", "Точек", format!("{:.0}", d.n_dots), pal,
+                |s| s.dot_sphere.n_dots = (s.dot_sphere.n_dots - 500.0).max(0.0),
+                |s| s.dot_sphere.n_dots = (s.dot_sphere.n_dots + 500.0).max(0.0),
+                "Сколько частиц на сфере; больше — плотнее и мельче зерно."))
+            .child(stepper_hint("ds-focal", "Масштаб (зум)", format!("{:.0}", d.focal), pal,
+                |s| s.dot_sphere.focal = (s.dot_sphere.focal - 40.0).max(0.0),
+                |s| s.dot_sphere.focal = (s.dot_sphere.focal + 40.0).max(0.0),
+                "Размер сферы на экране: фокусное расстояние камеры."))
+            .child(stepper_hint("ds-radius", "Радиус сферы", format!("{:.2}", d.radius), pal,
+                |s| s.dot_sphere.radius = (s.dot_sphere.radius - 0.05).max(0.05),
+                |s| s.dot_sphere.radius = (s.dot_sphere.radius + 0.05).max(0.05),
+                "Радиус объёма в мировых единицах: влияет на перспективу и разлёт."))
+            .child(stepper_hint("ds-camz", "Камера (Z)", format!("{:.2}", d.cam_z), pal,
+                |s| s.dot_sphere.cam_z = (s.dot_sphere.cam_z - 0.1).max(0.3),
+                |s| s.dot_sphere.cam_z = (s.dot_sphere.cam_z + 0.1).max(0.3),
+                "Расстояние до камеры: больше — плоская картинка, меньше — сильнее перспектива."))
+            .child(stepper_hint("ds-dotsize", "Размер точки", format!("{:.0}", d.dot_size), pal,
+                |s| s.dot_sphere.dot_size = (s.dot_sphere.dot_size - 1.0).max(1.0),
+                |s| s.dot_sphere.dot_size = (s.dot_sphere.dot_size + 1.0).max(1.0),
+                "Радиус ядра светящегося пятна частицы, px."))
+            .child(stepper_hint("ds-clarity", "Чёткость", format!("{:.2}", d.clarity), pal,
+                |s| s.dot_sphere.clarity = (s.dot_sphere.clarity - 0.1).max(0.05),
+                |s| s.dot_sphere.clarity = (s.dot_sphere.clarity + 0.1).max(0.05),
+                "Острота пятна: больше — точки резче, меньше — мягкая дымка."))
+            .child(stepper_hint("ds-dotgain", "Яркость точки", format!("{:.0}", d.dot_gain), pal,
+                |s| s.dot_sphere.dot_gain = (s.dot_sphere.dot_gain - 10.0).max(0.0),
+                |s| s.dot_sphere.dot_gain = (s.dot_sphere.dot_gain + 10.0).max(0.0),
+                "Общая яркость свечения частиц."))
+            .child(stepper_hint("ds-glow", "Свечение", format!("{:.0}", d.glow_gain), pal,
+                |s| s.dot_sphere.glow_gain = (s.dot_sphere.glow_gain - 5.0).max(0.0),
+                |s| s.dot_sphere.glow_gain = (s.dot_sphere.glow_gain + 5.0).max(0.0),
+                "Дополнительный мягкий ореол вокруг каждой точки."))
+            .child(stepper_hint("ds-spin", "Вращение", format!("{:.2}", d.spin), pal,
+                |s| s.dot_sphere.spin -= 0.04,
+                |s| s.dot_sphere.spin += 0.04,
+                "Скорость вращения сферы вокруг оси (минус — в обратную сторону)."))
+            .child(stepper_hint("ds-tilt", "Наклон оси", format!("{:.2}", d.tilt), pal,
+                |s| s.dot_sphere.tilt -= 0.05,
+                |s| s.dot_sphere.tilt += 0.05,
+                "Наклон сферы к зрителю."))
+            .child(stepper_hint("ds-depthlow", "Яркость задней части", format!("{:.2}", d.depth_low), pal,
+                |s| s.dot_sphere.depth_low = (s.dot_sphere.depth_low - 0.05).max(0.0),
+                |s| s.dot_sphere.depth_low = (s.dot_sphere.depth_low + 0.05).max(0.0),
+                "Насколько ярки частицы на дальней стороне сферы."))
+            .child(stepper_hint("ds-depthpow", "Градиент глубины", format!("{:.2}", d.depth_pow), pal,
+                |s| s.dot_sphere.depth_pow = (s.dot_sphere.depth_pow - 0.1).max(0.05),
+                |s| s.dot_sphere.depth_pow = (s.dot_sphere.depth_pow + 0.1).max(0.05),
+                "Резкость перехода яркости от зада к переду."))
+            .child(stepper_hint("ds-wobble", "Дрожание частиц", format!("{:.3}", d.wobble), pal,
+                |s| s.dot_sphere.wobble = (s.dot_sphere.wobble - 0.015).max(0.0),
+                |s| s.dot_sphere.wobble = (s.dot_sphere.wobble + 0.015).max(0.0),
+                "Микроколебания частиц; при звуке усиливаются."))
+            .child(stepper_hint("ds-audio", "Реакция на звук", format!("{:.2}", d.audio_gain), pal,
+                |s| s.dot_sphere.audio_gain = (s.dot_sphere.audio_gain - 0.02).max(0.0),
+                |s| s.dot_sphere.audio_gain = (s.dot_sphere.audio_gain + 0.02).max(0.0),
+                "Насколько громкость раздувает сферу."))
+            .child(stepper_hint("ds-btop", "Дыхание: раздутие", format!("{:.2}", d.breath_top), pal,
+                |s| s.dot_sphere.breath_top = (((s.dot_sphere.breath_top - 0.02).max(0.01)) * 100.0).round() / 100.0,
+                |s| s.dot_sphere.breath_top = (((s.dot_sphere.breath_top + 0.02).max(0.01)) * 100.0).round() / 100.0,
+                "Максимальный радиус при вдохе (шаг 0.02; 1.0 — без раздутия)."))
+            .child(stepper_hint("ds-blow", "Дыхание: сжатие", format!("{:.2}", d.breath_low), pal,
+                |s| s.dot_sphere.breath_low = (((s.dot_sphere.breath_low - 0.02).max(0.01)) * 100.0).round() / 100.0,
+                |s| s.dot_sphere.breath_low = (((s.dot_sphere.breath_low + 0.02).max(0.01)) * 100.0).round() / 100.0,
+                "Минимальный радиус при выдохе (шаг 0.02)."))
+            .child(stepper_hint("ds-tin", "Вдох, сек", format!("{:.2}", d.t_inhale), pal,
+                |s| s.dot_sphere.t_inhale = (s.dot_sphere.t_inhale - 0.1).max(0.05),
+                |s| s.dot_sphere.t_inhale = (s.dot_sphere.t_inhale + 0.1).max(0.05),
+                "Длительность раздутия."))
+            .child(stepper_hint("ds-tex", "Выдох, сек", format!("{:.2}", d.t_exhale), pal,
+                |s| s.dot_sphere.t_exhale = (s.dot_sphere.t_exhale - 0.1).max(0.05),
+                |s| s.dot_sphere.t_exhale = (s.dot_sphere.t_exhale + 0.1).max(0.05),
+                "Длительность сжатия."))
+            .child(stepper_hint("ds-tret", "Возврат, сек", format!("{:.2}", d.t_return), pal,
+                |s| s.dot_sphere.t_return = (s.dot_sphere.t_return - 0.1).max(0.05),
+                |s| s.dot_sphere.t_return = (s.dot_sphere.t_return + 0.1).max(0.05),
+                "Длительность возврата к исходному радиусу."))
+            .child(stepper_hint("ds-delay", "Разброс дыхания", format!("{:.2}", d.breath_delay), pal,
+                |s| s.dot_sphere.breath_delay = (s.dot_sphere.breath_delay - 0.05).max(0.0),
+                |s| s.dot_sphere.breath_delay = (s.dot_sphere.breath_delay + 0.05).max(0.0),
+                "Задержка дыхания у частиц: волна идёт по сфере."))
+            .child(stepper_hint("ds-hitgain", "Сила разлёта", format!("{:.2}", d.hit_gain), pal,
+                |s| s.dot_sphere.hit_gain = (s.dot_sphere.hit_gain - 0.2).max(0.0),
+                |s| s.dot_sphere.hit_gain = (s.dot_sphere.hit_gain + 0.2).max(0.0),
+                "Насколько частицы разлетаются при громком звуке."))
+            .child(stepper_hint("ds-hitflat", "Плоскость разлёта", format!("{:.2}", d.hit_flat), pal,
+                |s| s.dot_sphere.hit_flat = (s.dot_sphere.hit_flat - 0.05).max(0.0),
+                |s| s.dot_sphere.hit_flat = (s.dot_sphere.hit_flat + 0.05).max(0.0),
+                "Насколько сфера сплющивается в плоскость при разлёте."))
+            .child(stepper_hint("ds-frise", "Разлёт, сек", format!("{:.2}", d.flare_rise), pal,
+                |s| s.dot_sphere.flare_rise = (s.dot_sphere.flare_rise - 0.05).max(0.02),
+                |s| s.dot_sphere.flare_rise = (s.dot_sphere.flare_rise + 0.05).max(0.02),
+                "Скорость разлёта."))
+            .child(stepper_hint("ds-fhold", "Держать, сек", format!("{:.2}", d.flare_hold), pal,
+                |s| s.dot_sphere.flare_hold = (s.dot_sphere.flare_hold - 0.05).max(0.0),
+                |s| s.dot_sphere.flare_hold = (s.dot_sphere.flare_hold + 0.05).max(0.0),
+                "Сколько держится разлёт."))
+            .child(stepper_hint("ds-ffall", "Сборка, сек", format!("{:.2}", d.flare_fall), pal,
+                |s| s.dot_sphere.flare_fall = (s.dot_sphere.flare_fall - 0.05).max(0.02),
+                |s| s.dot_sphere.flare_fall = (s.dot_sphere.flare_fall + 0.05).max(0.02),
+                "Скорость возврата в сферу."))
+            .child(stepper_hint("ds-fdelay", "Разброс разлёта", format!("{:.2}", d.flare_delay), pal,
+                |s| s.dot_sphere.flare_delay = (s.dot_sphere.flare_delay - 0.05).max(0.0),
+                |s| s.dot_sphere.flare_delay = (s.dot_sphere.flare_delay + 0.05).max(0.0),
+                "Задержка разлёта по частицам."))
+            .child(row().w_full().gap(6.0).items_center()
+                .child(spacer())
+                .child(btn("ds-reset", "Сбросить", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                    s.dot_sphere = crate::vis::DotSphereParams::default();
+                    s.persist_settings();
+                    tx.instant();
+                }))));
+    }
+    // эффект стекла
+    body = body.child(section("Эффекты", pal));
+    body = body.child(
+        col().w_full().gap(6.0).child(stepper(
+            "glass-blur",
+            "Размытие стекла (окна)",
+            format!("{:.0}", s.blur),
+            pal,
+            |s| s.blur = (s.blur - 3.0).max(0.0),
+            |s| s.blur = (s.blur + 3.0).max(0.0),
+        )),
+    );
+
+    // распознавание
+    body = body.child(section("Распознавание", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text("Модель en-ru-uk").font(T_LABEL).color(pal.text))
+            .child(
+                text("Русский · English · Українська — встроенная, работает без интернета. Язык по умолчанию:")
+                    .font(T_LABEL)
+                    .color(pal.muted)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        chip("lang-ru", "RU", s.lang == "ru", pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.set_lang("ru");
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        chip("lang-en", "EN", s.lang == "en", pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.set_lang("en");
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        chip("lang-uk", "UK", s.lang == "uk", pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.set_lang("uk");
+                            tx.instant();
+                        }),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .child(
+                        chip("mode-local", "На устройстве", s.endpoint_mode == "local", pal)
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.set_endpoint_mode("local");
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        chip("mode-remote", "Свой сервер", s.endpoint_mode == "remote", pal)
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.set_endpoint_mode("remote");
+                                tx.instant();
+                            }),
+                    ),
+            ),
+    );
+    if s.endpoint_mode == "remote" {
+        body = body.child(
+            text_input(&s.endpoint_edit, type_::BODY)
+                .key("endpoint")
+                .label("Адрес эндпоинта распознавания")
+                .single_line()
+                .placeholder("http://192.168.1.10:8080/transcribe", pal.muted)
+                .color(pal.text)
+                .h(34.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(8.0)
+                .fill(pal.surface2)
+                .border(1.0, pal.border)
+                .on_edit(|s: &mut State| &mut s.endpoint_edit)
+                .on_submit(|s: &mut State, tx: &mut Tx| {
+                    let t = s.endpoint_edit.text.clone();
+                    s.set_endpoint(&t);
+                    tx.instant();
+                }),
+        );
+        body = body.child(
+            text("Поддерживаются http:// и https://; если схему не указать, будет добавлен http://.")
+                .font(T_LABEL)
+                .color(pal.muted)
+                .wrap(),
+        );
+    }
+
+    // проект
+    body = body.child(section("Проект", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text(store::project_name(&s.project_root())).font(T_LABEL).color(pal.text))
+            .child(
+                text(s.project_root().display().to_string())
+                    .font(T_LABEL)
+                    .color(pal.muted)
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        btn("set-import", "Импорт файлов", false, pal)
+                            .child(icon_stroke(IC_IMPORT, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.pick_files(tx);
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        btn("set-scan", "Сканировать папку", false, pal)
+                            .child(icon_stroke(IC_SCAN, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.scan_project();
+                                s.notify("Сканирую папку проекта…");
+                                tx.instant();
+                            }),
+                    ),
+            ),
+    );
+
+    col()
+        .key("page-settings")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .pb(12.0)
+        .child(body)
+}
+
+// ---------------------------------------------------------------------------
+// Корневой view
+// ---------------------------------------------------------------------------
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let pal = palette(&s.theme);
+    let [top, _right, bottom, _left] = cx.safe_area();
+    let bottom = bottom.max(cx.keyboard_inset());
+
+    // «Длинный режим»: на широком окне «Общее» слева, «Записи»/«Настройки» — справа.
+    let (win_w, _win_h) = cx.window_size();
+    let split = s.wide && win_w >= 700.0 && !cfg!(target_os = "android");
+
+    let mut root = col().key("root").w_full().h_full().fill(pal.bg);
+    if (split || s.tab == 0) && s.vis_mode != VisMode::None {
+        root = root.child(
+            el()
+                .key("vis-bg")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .pixels(&s.pixels),
+        );
+    }
+
+    if split {
+        let right_tab = if s.tab == 2 { 2 } else { 1 };
+        let left = col()
+            .key("pane-home")
+            .grow(0.5)
+            .min_w(0.0)
+            .h_full()
+            .px(18.0)
+            .pt(8.0 + top)
+            .pb(6.0 + bottom)
+            .gap(10.0)
+            .child(header(s, pal, false))
+            .child(projects_row(s, pal))
+            .child(home_page(s, pal));
+        let right_body: El = if right_tab == 2 {
+            settings_page(s, pal)
+        } else {
+            records_page(s, pal)
+        };
+        let tabs = row()
+            .key("tabs-right")
+            .gap(2.0)
+            .padding(3.0)
+            .radius(13.0)
+            .fill(pal.surface.alpha(0.85))
+            .border(1.0, pal.border)
+            .child(tab_btn(1, "Записи", IC_CLOCK, right_tab == 1, pal))
+            .child(tab_btn(2, "Настройки", IC_GEAR, right_tab == 2, pal));
+        let right = col()
+            .key("pane-right")
+            .grow(0.5)
+            .min_w(0.0)
+            .h_full()
+            .px(18.0)
+            .pt(8.0 + top)
+            .pb(6.0 + bottom)
+            .gap(10.0)
+            .child(row().w_full().items_center().justify_center().child(tabs))
+            .child(right_body);
+        let divider = el()
+            .key("pane-divider")
+            .w(1.0)
+            .h_full()
+            .fill(pal.border);
+        root = root.child(
+            row()
+                .key("split")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(left)
+                .child(divider)
+                .child(right),
+        );
+    } else {
+        let tab_content: El = match s.tab {
+            0 => home_page(s, pal),
+            1 => records_page(s, pal),
+            _ => settings_page(s, pal),
+        };
+        let show_tabs = !cfg!(target_os = "android");
+        let content = col()
+            .key("content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(18.0)
+            .pt(8.0 + top)
+            .pb(6.0 + bottom)
+            .gap(10.0)
+            .child(header(s, pal, show_tabs))
+            .child(projects_row(s, pal))
+            .child(tab_content);
+        root = root.child(content);
+        #[cfg(target_os = "android")]
+        {
+            root = root.child(tab_bar(s, pal));
+        }
+    }
+
+    // шторка деталей
+    if let Some(id) = s.selected.as_deref() {
+        if let Some(item) = s.items.iter().find(|i| i.id == id) {
+            root = root.child(detail_sheet(s, item, pal));
+        }
+    }
+    // тост
+    if let Some((msg, _)) = &s.toast {
+        root = root.child(
+            row()
+                .key("toast-layer")
+                .pin(Some(0.0), None, Some(74.0), Some(0.0))
+                .items_center()
+                .justify_center()
+                .child(frost(
+                    el()
+                        .px(14.0)
+                        .py(8.0)
+                        .radius(999.0)
+                        .border(1.0, pal.border)
+                        .child(text(msg.clone()).font(T_LABEL).color(pal.text)),
+                    s.blur,
+                    pal.surface2.alpha(0.85),
+                )),
+        );
+    }
+    // оверлей drag&drop
+    if s.drop_hover {
+        root = root.child(
+            el()
+                .key("drop-overlay")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color::BLACK.alpha(0.55))
+                .center()
+                .child(
+                    el()
+                        .px(20.0)
+                        .py(14.0)
+                        .radius(16.0)
+                        .fill(pal.surface)
+                        .border(1.0, pal.accent)
+                        .child(text("Отпустите, чтобы импортировать аудио").font(T_H2).color(pal.text)),
+                ),
+        );
+    }
+
+    root.on_layout_tx(|s: &mut State, [_x, _y, w, h], tx: &mut Tx| {
+        if (s.width - w).abs() > 0.5 || (s.height - h).abs() > 0.5 {
+            s.width = w;
+            s.height = h;
+            // размер окна влияет на раскладку (длинный режим, размер буфера визуализации) —
+            // перестроить кадр
+            tx.instant();
+        }
+    })
+    .on_drop_files(|s: &mut State, files: &[PathBuf], tx: &mut Tx| {
+        s.import_paths(files, tx);
+    })
+    .on_drop_hover(|s: &mut State, over: bool, _tx: &mut Tx| {
+        s.drop_hover = over;
+    })
+    .accepts_drag(|_s: &State, files: &[PathBuf]| files.iter().any(|p| audio::is_audio_path(p)))
+}

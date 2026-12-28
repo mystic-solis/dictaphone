@@ -1,0 +1,45 @@
+[package]
+name = "dictaphone"
+version = "0.1.0"
+edition = "2024"
+description = "Диктофон: запись с микрофона, импорт аудио и транскрипция on-device (tinyasr)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "dictaphone"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "05f5d0096ca6b058b94b164b87069bf0aa81d864", features = ["native-file-dialog"] }
+tinyasr = "0.1"
+cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
+symphonia = { version = "0.6.1", features = ["all"] }
+symphonia-opus = "0.1"
+hound = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+debug = "line-tables-only"
+# Рисование визуализаций (сотни тысяч пикселей/частиц) в dev-сборке иначе слишком медленное.
+opt-level = 1
+
+[profile.dev.package."*"]
+debug = false
+
+# Инференс tinyasr в dev-сборке без оптимизаций медленнее реального времени.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
+[profile.dev.package.symphonia-opus]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"

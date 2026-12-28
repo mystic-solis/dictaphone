@@ -1,0 +1,1471 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Диктофон — прототип</title>
+<style>
+:root{
+  --font: ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  --t-xs:10px; --t-sm:11px; --t-md:12px; --t-base:14px; --t-lg:16px; --t-xl:32px;
+  --r-sm:10px; --r-md:16px; --r-lg:24px;
+  --ease: cubic-bezier(.2,.8,.2,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:var(--font);font-size:var(--t-base);line-height:1.5;color:#eef0f7;
+  background:
+    radial-gradient(900px 500px at 50% -10%, rgba(79,142,247,.10), transparent 60%),
+    #07080b;
+  -webkit-font-smoothing:antialiased;
+  display:flex;align-items:stretch;justify-content:center;
+}
+button{font-family:var(--font);font-size:var(--t-base);color:inherit;background:none;border:0;cursor:pointer}
+input{font-family:var(--font);font-size:var(--t-base)}
+svg{display:block}
+
+/* ---------- ТЕМЫ (строгие палитры: один акцентный тон + нейтрали) ---------- */
+.app{
+  --bg:#0b0d12; --surface:#13161d; --surface-2:#1b1f29; --border:rgba(255,255,255,.08);
+  --text:#eef1f6; --muted:#8a91a0; --accent:#4f8ef7; --accent-2:#6fa8ff; --danger:#e5484d; --ok:#58b89a;
+  --glow: rgba(79,142,247,.22);
+  --tab-bg: rgba(20,24,33,.85);
+  --shadow: 0 30px 80px rgba(0,0,0,.55);
+}
+.app[data-theme="light"]{
+  --bg:#f4f5f8; --surface:#ffffff; --surface-2:#eceef3; --border:rgba(15,20,40,.10);
+  --text:#141822; --muted:#666e7e; --accent:#2f6fe4; --accent-2:#5a8cf0; --danger:#d93b41; --ok:#2e9e7a;
+  --glow: rgba(47,111,228,.16);
+  --tab-bg: rgba(255,255,255,.9);
+  --shadow: 0 30px 80px rgba(30,40,80,.25);
+}
+.app[data-theme="graphite"]{
+  --bg:#0e0f11; --surface:#17181b; --surface-2:#212327; --border:rgba(255,255,255,.09);
+  --text:#eceef2; --muted:#9096a1; --accent:#9aa7b8; --accent-2:#b9c4d3; --danger:#e5484d; --ok:#6fb59a;
+  --glow: rgba(154,167,184,.18);
+  --tab-bg: rgba(26,28,32,.88);
+}
+.app[data-theme="mint"]{
+  --bg:#07110e; --surface:#0d1a15; --surface-2:#13261e; --border:rgba(255,255,255,.08);
+  --text:#e8f3ee; --muted:#7f9a90; --accent:#3fae8f; --accent-2:#5cc3a6; --danger:#e5484d; --ok:#7ac9a8;
+  --glow: rgba(63,174,143,.2);
+  --tab-bg: rgba(14,28,22,.86);
+}
+
+.app{
+  position:relative;display:flex;flex-direction:column;
+  width:min(100vw, 460px);height:100vh;min-height:620px;overflow:hidden;
+  color:var(--text);
+  background:
+    radial-gradient(520px 380px at 50% 12%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+    var(--bg);
+  border-left:1px solid var(--border);border-right:1px solid var(--border);
+}
+
+/* ---------- ШАПКА ---------- */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 18px 8px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.logo{
+  width:34px;height:34px;border-radius:10px;flex:none;display:grid;place-items:center;
+  background:#171b24;
+  box-shadow:0 0 0 1px var(--border), 0 0 18px var(--glow);
+}
+.logo svg{width:22px;height:22px}
+.brand-name{font-size:var(--t-lg);font-weight:650;letter-spacing:.1px;line-height:1.2}
+.iconbtn{
+  width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex:none;
+  background:var(--surface);border:1px solid var(--border);color:var(--text);
+  transition:background .18s var(--ease), transform .18s var(--ease);
+}
+.iconbtn:hover{background:var(--surface-2)}
+.iconbtn:active{transform:scale(.95)}
+.iconbtn svg{width:19px;height:19px}
+
+/* ---------- ПРОЕКТЫ ---------- */
+.projects{display:flex;gap:8px;overflow-x:auto;padding:6px 18px 10px;scrollbar-width:none}
+.projects::-webkit-scrollbar{display:none}
+.chip{
+  flex:none;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border-radius:999px;
+  font-size:var(--t-md);color:var(--muted);background:var(--surface);border:1px solid var(--border);
+  transition:all .18s var(--ease);white-space:nowrap;
+}
+.chip:hover{color:var(--text)}
+.chip.on{color:#fff;border-color:transparent;background:var(--accent)}
+.chip svg{width:14px;height:14px}
+.chip.add{color:var(--accent);background:transparent;border-style:dashed}
+
+/* ---------- СТРАНИЦЫ ---------- */
+main{flex:1;min-height:0;position:relative}
+.page{position:absolute;inset:0;display:none;flex-direction:column;padding:6px 18px 84px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.page.on{display:flex}
+.page::-webkit-scrollbar{width:4px}
+.page::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+.page::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- ОБЩЕЕ ---------- */
+.stage{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding-top:2px}
+.orb-wrap{position:relative;width:min(260px, 40vh);height:min(260px, 40vh);flex:none}
+.orb-wrap canvas{width:100%;height:100%}
+.orb-wrap.is-off{display:none}
+.timer{font-family:var(--mono);font-size:var(--t-xl);font-weight:600;letter-spacing:1px;line-height:1}
+.status{display:inline-flex;align-items:center;gap:7px;font-size:var(--t-md);color:var(--muted);min-height:18px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.recording .dot{background:var(--danger);animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent)}50%{box-shadow:0 0 0 6px transparent}}
+
+.lanrow{display:flex;justify-content:center;padding:2px 0 4px}
+.controls{position:relative;display:flex;align-items:center;justify-content:center;gap:20px;padding:6px 0 4px;min-height:80px}
+.seg{display:inline-flex;padding:3px;gap:2px;border-radius:999px;background:var(--surface);border:1px solid var(--border)}
+.seg button{
+  height:30px;min-width:42px;padding:0 12px;border-radius:999px;font-size:var(--t-md);font-weight:600;
+  color:var(--muted);transition:all .18s var(--ease);
+}
+.seg button.on{color:#fff;background:var(--accent)}
+.seg-sm{padding:2px;gap:1px}
+.seg-sm button{height:22px;min-width:30px;padding:0 7px;font-size:var(--t-sm)}
+/* Кнопка записи: тонкий красный контур, без градиента */
+.recbtn{
+  position:relative;width:70px;height:70px;border-radius:50%;flex:none;
+  display:grid;place-items:center;background:transparent;border:2px solid var(--danger);
+  color:var(--danger);transition:transform .18s var(--ease), background .2s var(--ease);
+}
+.recbtn:hover{background:color-mix(in srgb, var(--danger) 10%, transparent)}
+.recbtn:active{transform:scale(.94)}
+.recbtn svg{width:26px;height:26px}
+.recbtn .ring{position:absolute;inset:-7px;border-radius:50%;border:1px solid color-mix(in srgb, var(--danger) 40%, transparent);opacity:0}
+.app[data-rec="recording"] .recbtn .ring{animation:ring 1.8s ease-out infinite}
+@keyframes ring{0%{transform:scale(.94);opacity:.65}100%{transform:scale(1.2);opacity:0}}
+/* Квадрат — полная остановка записи (появляется во время записи/паузы) */
+.stopbtn{
+  position:absolute;left:calc(50% + 46px);top:50%;transform:translateY(-50%);
+  width:52px;height:52px;border-radius:14px;display:none;place-items:center;
+  background:transparent;border:1.5px solid var(--border);color:var(--muted);
+  transition:all .2s var(--ease);
+}
+.stopbtn.on{display:grid;color:var(--danger);border-color:color-mix(in srgb, var(--danger) 55%, transparent);background:color-mix(in srgb, var(--danger) 10%, transparent)}
+.stopbtn:hover{color:var(--danger);border-color:color-mix(in srgb, var(--danger) 55%, transparent);background:color-mix(in srgb, var(--danger) 8%, transparent)}
+.stopbtn i{display:block;width:15px;height:15px;border-radius:3px;background:currentColor}
+
+.rec-zone{position:relative;display:flex;flex-direction:column;align-items:center}
+.livecard{
+  position:absolute;left:50%;bottom:calc(100% + 14px);width:min(300px, calc(100vw - 56px));
+  transform:translate(-50%, 8px) scale(.97);opacity:0;pointer-events:none;
+  border-radius:14px;background:var(--surface);border:1px solid var(--border);
+  padding:10px 12px;display:flex;flex-direction:column;gap:4px;
+  box-shadow:0 12px 30px rgba(0,0,0,.35);
+  transition:opacity .18s var(--ease), transform .18s var(--ease);z-index:5;
+}
+.livecard::after{
+  content:"";position:absolute;left:50%;bottom:-6px;width:10px;height:10px;
+  transform:translateX(-50%) rotate(45deg);
+  background:var(--surface);border-right:1px solid var(--border);border-bottom:1px solid var(--border);
+}
+.app[data-rec="recording"] .livecard,
+.app[data-rec="paused"] .livecard{opacity:1;pointer-events:auto;transform:translate(-50%, 0) scale(1)}
+.livecard .cap{font-size:var(--t-xs);letter-spacing:.7px;text-transform:uppercase;color:var(--muted)}
+.livetext{font-size:var(--t-base);line-height:1.5;color:var(--text);min-height:21px;max-height:120px;overflow-y:auto}
+.livetext .partial{color:var(--muted)}
+.livetext .ph{color:var(--muted)}
+
+/* ---------- ИСТОРИЯ ---------- */
+.hhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 0 10px}
+.hhead .sum{font-size:var(--t-sm);color:var(--muted)}
+.search{
+  display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;margin-bottom:10px;
+  border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--muted);
+}
+.search svg{width:16px;height:16px;flex:none}
+.search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font-size:var(--t-base)}
+.search input::placeholder{color:var(--muted)}
+.group-label{font-size:var(--t-sm);color:var(--muted);padding:10px 2px 6px;text-transform:uppercase;letter-spacing:.6px}
+
+.rec-card{
+  display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+  padding:12px;border-radius:var(--r-md);background:var(--surface);border:1px solid var(--border);
+  margin-bottom:8px;transition:background .18s var(--ease), border-color .18s var(--ease);
+}
+.rec-card:hover{background:var(--surface-2);border-color:color-mix(in srgb, var(--accent) 35%, var(--border))}
+.wave{display:flex;align-items:center;gap:2px;width:46px;height:34px;flex:none}
+.wave i{display:block;flex:1;border-radius:2px;background:color-mix(in srgb, var(--accent) 60%, var(--muted));height:30%;transition:height .2s var(--ease)}
+.rec-card.playing .wave i{background:var(--accent);animation:bar .9s ease-in-out infinite}
+@keyframes bar{0%,100%{height:22%}50%{height:92%}}
+.rec-main{flex:1;min-width:0}
+.rec-title{font-size:var(--t-base);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec-snippet{
+  font-size:var(--t-sm);color:var(--muted);margin-top:3px;line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.rec-snippet mark{background:color-mix(in srgb, var(--accent) 32%, transparent);color:var(--text);border-radius:3px;padding:0 2px}
+.rec-snippet .ttl{color:var(--muted)}
+.rec-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--t-sm);color:var(--muted);margin-top:2px}
+.rec-meta .tag{font-size:var(--t-xs);padding:1px 6px;border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+.rec-meta .tag.ok{color:var(--ok);border-color:color-mix(in srgb, var(--ok) 45%, transparent)}
+.playbtn{
+  width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--text);
+  transition:all .18s var(--ease);
+}
+.playbtn:hover{background:color-mix(in srgb, var(--accent) 22%, var(--surface-2));border-color:transparent}
+.playbtn svg{width:14px;height:14px}
+.empty{padding:36px 12px;text-align:center;color:var(--muted);font-size:var(--t-md)}
+
+/* ---------- ПЛАВАЮЩЕЕ МЕНЮ СНИЗУ ---------- */
+.tabbar{
+  position:absolute;left:50%;transform:translateX(-50%);bottom:14px;height:46px;z-index:20;
+  display:flex;align-items:center;gap:3px;padding:4px;border-radius:16px;
+  background:var(--tab-bg);border:1px solid var(--border);
+  backdrop-filter: blur(18px);-webkit-backdrop-filter: blur(18px);
+  box-shadow:0 12px 30px rgba(0,0,0,.35);
+}
+.tab{
+  flex:none;height:100%;display:flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;
+  padding:0 14px;font-size:var(--t-md);font-weight:600;color:var(--muted);transition:all .2s var(--ease);
+  white-space:nowrap;
+}
+.tab svg{width:15px;height:15px}
+.tab.on{
+  color:var(--text);background:color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.app[data-theme="light"] .tab.on{color:#fff}
+.tab:not(.on):hover{color:var(--text)}
+
+/* ---------- ШТОРКИ ---------- */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:opacity .25s var(--ease);z-index:25}
+.scrim.on{opacity:1;pointer-events:auto}
+.sheet{
+  position:absolute;left:0;right:0;bottom:0;z-index:30;max-height:86%;
+  display:flex;flex-direction:column;gap:12px;padding:14px 18px 24px;
+  border-radius:26px 26px 0 0;background:var(--surface);border-top:1px solid var(--border);
+  box-shadow:0 -20px 60px rgba(0,0,0,.45);
+  transform:translateY(105%);transition:transform .34s var(--ease);
+}
+.sheet.on{transform:translateY(0)}
+.sheet .handle{width:38px;height:4px;border-radius:2px;background:var(--border);margin:0 auto}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sheet-title{font-size:var(--t-lg);font-weight:650}
+.sheet-body{overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-bottom:4px}
+.section-label{font-size:var(--t-sm);color:var(--muted);text-transform:uppercase;letter-spacing:.6px;margin-bottom:8px}
+
+.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.theme-card{
+  display:flex;align-items:center;gap:10px;padding:10px;border-radius:14px;text-align:left;
+  background:var(--surface-2);border:1.5px solid transparent;transition:border-color .18s var(--ease), transform .18s var(--ease);
+}
+.theme-card:hover{transform:translateY(-1px)}
+.theme-card.on{border-color:var(--accent)}
+.swatch{width:52px;height:38px;border-radius:9px;flex:none;overflow:hidden;display:flex;flex-direction:column;gap:3px;padding:5px;border:1px solid rgba(255,255,255,.12)}
+.swatch i{display:block;height:4px;border-radius:2px}
+.theme-name{font-size:var(--t-md);font-weight:600}
+.theme-card .check{margin-left:auto;color:var(--accent);opacity:0}
+.theme-card.on .check{opacity:1}
+.theme-card .check svg{width:16px;height:16px}
+
+.row{border-radius:14px;background:var(--surface-2);padding:12px}
+.row-k{font-size:var(--t-md);font-weight:600}
+.row-v{font-size:var(--t-sm);color:var(--muted);margin-top:2px;word-break:break-all}
+.row-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.btn{
+  height:34px;padding:0 14px;border-radius:10px;font-size:var(--t-md);font-weight:600;
+  background:var(--surface);border:1px solid var(--border);color:var(--text);
+  display:inline-flex;align-items:center;gap:7px;transition:all .18s var(--ease);
+}
+.btn:hover{background:var(--surface-2)}
+.btn svg{width:15px;height:15px}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.ghost{background:transparent}
+.endpoint-box{display:none;flex-direction:column;gap:6px;margin-top:10px}
+.endpoint-box.on{display:flex}
+.url-input{
+  height:36px;width:100%;padding:0 10px;border-radius:10px;background:var(--bg);
+  border:1px solid var(--border);color:var(--text);outline:0;font-size:var(--t-md);
+}
+.url-input:focus{border-color:var(--accent)}
+.url-input::placeholder{color:var(--muted)}
+.btn.danger{color:var(--danger);border-color:color-mix(in srgb, var(--danger) 40%, transparent);background:transparent}
+
+/* детали записи */
+.detail-meta{display:flex;gap:6px;flex-wrap:wrap;font-size:var(--t-sm);color:var(--muted)}
+.detail-wave{display:flex;align-items:center;gap:3px;height:52px;padding:6px 2px}
+.detail-wave i{flex:1;border-radius:3px;background:color-mix(in srgb, var(--accent) 55%, var(--muted));min-height:8%}
+.player{display:flex;align-items:center;gap:12px}
+.pbtn{
+  width:46px;height:46px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:var(--accent);color:#fff;
+  box-shadow:none;transition:transform .16s var(--ease), background .16s var(--ease);
+}
+.pbtn:hover{transform:scale(1.04)}
+.pbtn:active{transform:scale(.95)}
+.pbtn svg{width:20px;height:20px}
+.ptime{font-family:var(--mono);font-size:var(--t-base);color:var(--text);display:flex;gap:6px;align-items:baseline}
+.ptime .psep{color:var(--muted)}
+.ptime .dur{color:var(--muted);font-size:var(--t-md)}
+.pskip{
+  width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--text);
+  font-size:var(--t-sm);font-weight:600;transition:background .18s var(--ease);
+}
+.pskip:hover{background:color-mix(in srgb, var(--accent) 18%, var(--surface-2))}
+.player .grow{flex:1}
+.dwave{
+  width:100%;height:66px;display:block;border-radius:12px;background:var(--bg);
+  border:1px solid var(--border);cursor:pointer;touch-action:none;
+}
+.speedrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.speedrow .lbl{font-size:var(--t-sm);color:var(--muted);margin-right:2px}
+.spd{
+  height:26px;padding:0 9px;border-radius:999px;font-size:var(--t-sm);font-weight:600;
+  color:var(--muted);background:var(--surface-2);border:1px solid var(--border);
+  transition:all .16s var(--ease);
+}
+.spd:hover{color:var(--text)}
+.spd.on{color:#fff;background:var(--accent);border-color:transparent}
+.detail-text{font-size:var(--t-base);line-height:1.65;white-space:pre-wrap}
+.detail-text .muted{color:var(--muted)}
+.detail-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+
+.toast{
+  position:absolute;left:50%;bottom:72px;transform:translate(-50%, 12px);z-index:40;
+  max-width:calc(100% - 48px);padding:9px 14px;border-radius:12px;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--text);
+  font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  opacity:0;pointer-events:none;transition:all .28s var(--ease);box-shadow:0 12px 30px rgba(0,0,0,.4);
+}
+.toast.on{opacity:1;transform:translate(-50%, 0)}
+
+@media (max-width:520px){
+  .app{border:0}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app" data-theme="neon" data-tab="home">
+
+  <!-- ШАПКА -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 170 170" aria-hidden="true">
+          <defs>
+            <radialGradient id="starGrad" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+              gradientTransform="translate(85 50) rotate(90) scale(70 70)">
+              <stop offset="0%" stop-color="#7fb2ff"/>
+              <stop offset="100%" stop-color="#3f6fd8"/>
+            </radialGradient>
+          </defs>
+          <path d="M85.718 37.566C86.931 42.546 90.857 55.236 101.217 65.892C111.851 76.83 124.929 80.994 129.625 82.2C129.975 82.29 129.975 82.926 129.625 83.016C124.953 84.198 112.003 88.296 101.409 99.126C90.828 109.944 86.826 123.18 85.659 127.962C85.572 128.328 84.948 128.328 84.86 127.962C83.693 123.18 79.686 109.944 69.104 99.126C58.651 88.428 45.888 84.306 41.075 83.058C40.713 82.968 40.725 82.296 41.087 82.212C45.934 81.09 58.82 77.262 69.489 66.486C80.077 55.794 83.769 42.672 84.86 37.578C84.936 37.206 85.63 37.194 85.718 37.566Z" fill="url(#starGrad)"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-name">Диктофон</div>
+      </div>
+    </div>
+    <button class="iconbtn" id="btnSettings" aria-label="Настройки" title="Настройки">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3.2"/>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.26.62.86 1.03 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z"/>
+      </svg>
+    </button>
+  </header>
+
+  <!-- ПРОЕКТЫ -->
+  <div class="projects" id="projects"></div>
+
+  <main>
+    <!-- ВКЛАДКА: ОБЩЕЕ -->
+    <section class="page on" data-page="home" id="pageHome">
+      <div class="stage">
+        <div class="orb-wrap"><canvas id="orb"></canvas></div>
+        <div class="timer" id="timer">0:00.0</div>
+        <div class="status" id="status"><span class="dot"></span><span id="statusText">Готов к записи</span></div>
+      </div>
+
+      <div class="rec-zone">
+        <div class="livecard" id="liveCard" role="status">
+          <div class="cap">Живая расшифровка</div>
+          <div class="livetext" id="liveText"><span class="ph">Слушаю…</span></div>
+        </div>
+        <div class="controls" id="controls">
+          <button class="recbtn" id="recBtn" aria-label="Начать запись"><span class="ring"></span></button>
+          <button class="stopbtn" id="stopBtn" aria-label="Остановить и сохранить запись"><i></i></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ВКЛАДКА: ИСТОРИЯ -->
+    <section class="page" data-page="history" id="pageHistory">
+      <div class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="searchInput" type="text" placeholder="Поиск по названию и тексту…" autocomplete="off">
+      </div>
+      <div class="hhead">
+        <div class="group-label" style="padding:0">Все записи</div>
+        <div class="sum" id="historySum">—</div>
+      </div>
+      <div id="historyList"></div>
+    </section>
+  </main>
+
+  <!-- ПЛАВАЮЩЕЕ МЕНЮ СНИЗУ -->
+  <nav class="tabbar" role="tablist">
+    <button class="tab on" data-tab="home" role="tab" aria-selected="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <rect x="9" y="3" width="6" height="11" rx="3"/>
+        <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/>
+      </svg>
+      <span>Общее</span>
+    </button>
+    <button class="tab" data-tab="history" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="8.5"/>
+        <path d="M12 7.5V12l3 2"/>
+      </svg>
+      <span>Записи</span>
+    </button>
+  </nav>
+
+  <!-- ЗАТЕМНЕНИЕ -->
+  <div class="scrim" id="scrim"></div>
+
+  <!-- НАСТРОЙКИ -->
+  <div class="sheet" id="settingsSheet">
+    <div class="handle"></div>
+    <div class="sheet-head">
+      <div class="sheet-title">Настройки</div>
+      <button class="iconbtn" id="settingsClose" aria-label="Закрыть">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body">
+      <div>
+        <div class="section-label">Тема оформления</div>
+        <div class="theme-grid" id="themeGrid"></div>
+      </div>
+      <div>
+        <div class="section-label">Визуализация</div>
+        <div class="row">
+          <div class="row-k">Анимация при записи</div>
+          <div class="row-v">Что показывать в центре экрана во время записи.</div>
+          <div class="seg" id="visSeg" style="margin-top:10px">
+            <button data-vis="sphere">Сфера</button>
+            <button data-vis="wave" class="on">Волна</button>
+            <button data-vis="none">Нет</button>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="section-label">Распознавание</div>
+        <div class="row">
+          <div class="row-k">Модель en-ru-uk</div>
+          <div class="row-v">Русский · English · Українська — встроенная, работает без интернета. Язык по умолчанию:</div>
+          <div class="seg" id="langSeg2" style="margin-top:10px">
+            <button data-lang="ru" class="on">RU</button>
+            <button data-lang="en">EN</button>
+            <button data-lang="uk">UK</button>
+          </div>
+          <div class="seg" id="modeSeg" style="margin-top:10px">
+            <button data-mode="local" class="on">На устройстве</button>
+            <button data-mode="remote">Свой сервер</button>
+          </div>
+          <div class="endpoint-box" id="endpointBox">
+            <input class="url-input" id="endpointInput" type="text" inputmode="url" spellcheck="false" placeholder="http://192.168.1.10:8080/transcribe" autocomplete="off">
+            <div class="row-v" id="endpointHint">Адрес эндпоинта распознавания: аудио отправляется на ваш сервер вместо локальной модели. Поддерживаются <b>http://</b> и <b>https://</b>; если схему не указать, будет добавлен http://.</div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="section-label">Проект</div>
+        <div class="row">
+          <div class="row-k" id="settingsProjectName">Мои записи</div>
+          <div class="row-v" id="settingsProjectPath">—</div>
+          <div class="row-actions">
+            <button class="btn" id="btnOpenFolder">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              Открыть папку проекта
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="row" style="background:transparent">
+        <div class="row-k" style="font-size:var(--t-md)">Диктофон 0.1.0</div>
+        <div class="row-v">Rune UI · CPAL · Symphonia · tinyasr</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ДЕТАЛИ ЗАПИСИ -->
+  <div class="sheet" id="detailSheet">
+    <div class="handle"></div>
+    <div class="sheet-head">
+      <div class="sheet-title" id="detailTitle">Запись</div>
+      <button class="iconbtn" id="detailClose" aria-label="Закрыть">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="sheet-body" id="detailBody"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const app = $('#app');
+
+  // ---------- иконки (геометрия, без эмодзи) ----------
+  const IC = {
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10-6.5z"/></svg>',
+    pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="5.5" width="3.4" height="13" rx="1"/><rect x="13.6" y="5.5" width="3.4" height="13" rx="1"/></svg>',
+    pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4.2-1L19 8.2 15.8 5 5 15.8z"/><path d="M13.6 7.2l3.2 3.2"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M5 16V6a2 2 0 0 1 2-2h9"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></svg>'
+  };
+
+  // ---------- темы ----------
+  const THEMES = [
+    { id: 'neon',     name: 'Тёмная',    sw: ['#0b0d12', '#13161d', '#4f8ef7', '#6fa8ff'] },
+    { id: 'light',    name: 'Светлая',   sw: ['#f4f5f8', '#ffffff', '#2f6fe4', '#5a8cf0'] },
+    { id: 'graphite', name: 'Графит',    sw: ['#0e0f11', '#17181b', '#9aa7b8', '#b9c4d3'] },
+    { id: 'mint',     name: 'Мята',      sw: ['#07110e', '#0d1a15', '#3fae8f', '#5cc3a6'] },
+  ];
+
+  // ---------- данные ----------
+  const LANGS = { ru: 'RU', en: 'EN', uk: 'UK' };
+  const PHRASE = 'Так, ну-ка, давай протестируем. Допустим, я скажу что-нибудь, и это будет тестом для модели.'.split(' ');
+
+  const state = {
+    tab: 'home',
+    mode: 'idle',          // idle | recording | paused
+    elapsedAccum: 0,       // секунды до последней паузы
+    startTs: 0,            // performance.now() старта/продолжения
+    elapsed: 0,
+    level: 0,
+    bars: new Array(64).fill(0),
+    rings: [],
+    bands: { bass: 0, mid: 0, high: 0 },
+    revealed: 0,
+    lastReveal: 0,
+    lang: 'ru',
+    theme: 'neon',
+    vis: 'wave',          // sphere | wave | none
+    endpointMode: 'local', // local | remote
+    endpoint: '',
+    projects: [
+      { name: 'Мои записи', path: 'C:/Users/lzrz/Audio/Диктофон' },
+      { name: 'Встречи',    path: 'C:/Users/lzrz/OneDrive/Встречи' },
+      { name: 'Лекции',     path: 'C:/Users/lzrz/OneDrive/Лекции' },
+    ],
+    project: 0,
+    search: '',
+    playing: null,
+    recStartedAt: 0,
+    records: [
+      { id: 1, title: 'Встреча команды', dur: 754, date: '16.12.2025 20:46', project: 'Встречи', lang: 'ru',
+        text: 'Обсудили спринт: переносим релиз на пятницу, добавляем онбординг в новую версию. Дизайн пришлёт макеты завтра к обеду, бэкенд закрывает оплату до четверга.' },
+      { id: 2, title: 'Лекция: архитектура памяти', dur: 3120, date: '14.12.2025 11:05', project: 'Лекции', lang: 'ru',
+        text: 'Кэш процессора работает на трёх уровнях. L1 — самый быстрый, но маленький. L2 и L3 — больше, но медленнее. Выравнивание структур данных влияет на скорость доступа.' },
+      { id: 3, title: 'Идея для приложения', dur: 42, date: '13.12.2025 22:18', project: 'Мои записи', lang: 'ru',
+        text: 'Нужно добавить живое распознавание прямо во время записи и показывать текст на экране.' },
+      { id: 4, title: "Voice memo — demo pitch", dur: 58, date: '12.12.2025 09:30', project: 'Мои записи', lang: 'en',
+        text: 'Offline dictaphone with instant transcription on Windows and Android. One model, three languages, no network.' },
+      { id: 5, title: 'Список покупок', dur: 9, date: '10.12.2025 18:02', project: 'Мои записи', lang: 'ru', text: '' },
+    ],
+    nextId: 100,
+  };
+
+  // ---------- утилиты ----------
+  function fmtDur(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${m}:${String(s).padStart(2,'0')}`;
+  }
+  function fmtMinSec(sec) {
+    sec = Math.max(0, sec);
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return `${m}:${s.toFixed(1).padStart(4,'0')}`;
+  }
+  function pluralWords(n) {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return 'слов';
+    if (b > 1 && b < 5) return 'слова';
+    if (b === 1) return 'слово';
+    return 'слов';
+  }
+  function nowLabel() {
+    const d = new Date();
+    const p = x => String(x).padStart(2,'0');
+    return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('on'), 2200);
+  }
+
+  // ---------- отрисовка: проекты ----------
+  function renderProjects() {
+    const host = $('#projects');
+    host.innerHTML = '';
+    state.projects.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.className = 'chip' + (i === state.project ? ' on' : '');
+      b.type = 'button';
+      b.innerHTML = `${IC.folder}<span>${esc(p.name)}</span>`;
+      b.addEventListener('click', () => {
+        state.project = i;
+        renderProjects();
+        renderSettingsProject();
+        toast(`Проект: ${p.name}`);
+      });
+      host.appendChild(b);
+    });
+    const add = document.createElement('button');
+    add.className = 'chip add';
+    add.type = 'button';
+    add.innerHTML = `${IC.plus}<span>Папка…</span>`;
+    add.addEventListener('click', () => addProjectSimulated());
+    host.appendChild(add);
+    renderSettingsProject();
+  }
+  function addProjectSimulated() {
+    const name = 'Голосовые';
+    if (state.projects.some(p => p.name === name)) { toast('Проект уже открыт'); return; }
+    const path = 'C:/Users/lzrz/Downloads/Голосовые';
+    state.projects.push({ name, path });
+    state.project = state.projects.length - 1;
+    renderProjects();
+    toast('Сканирование папки: найдено аудио — 2');
+    const found = [
+      { title: 'audio_2026-12-28_20-27-01', dur: 21, date: '28.12.2025 20:27', project: name, lang: 'ru',
+        text: 'Так, ну-ка, давай протестируем. Допустим, я скажу что-нибудь, и это будет тестом для модели.' },
+      { title: 'voice_note_утро', dur: 64, date: '27.12.2025 08:12', project: name, lang: 'ru',
+        text: 'Напомнить: купить билеты, позвонить в сервис и не забыть про встречу в четверг.' },
+    ];
+    setTimeout(() => {
+      found.forEach(f => state.records.unshift({ id: state.nextId++, ...f }));
+      renderHistory();
+      toast(`Добавлено записей из папки: ${found.length}`);
+    }, 600);
+  }
+
+  function renderSettingsProject() {
+    const p = state.projects[state.project];
+    $('#settingsProjectName').textContent = p.name;
+    $('#settingsProjectPath').textContent = p.path;
+  }
+
+  function snippetFor(r, q) {
+    if (!q) return '';
+    const text = r.text || '';
+    const i = text.toLowerCase().indexOf(q);
+    if (i < 0) return '';
+    const from = Math.max(0, i - 32), to = Math.min(text.length, i + q.length + 64);
+    const pre = esc(text.slice(from, i)), mid = esc(text.slice(i, i + q.length)), post = esc(text.slice(i + q.length, to));
+    return `<div class="rec-snippet"><span class="ttl">…${pre}</span><mark>${mid}</mark><span class="ttl">${post}…</span></div>`;
+  }
+
+  // ---------- отрисовка: история ----------
+  function renderHistory() {
+    const q = state.search.trim().toLowerCase();
+    const list = state.records.filter(r =>
+      !q || r.title.toLowerCase().includes(q) || (r.text || '').toLowerCase().includes(q));
+    const host = $('#historyList');
+    const total = state.records.reduce((a, r) => a + r.dur, 0);
+    $('#historySum').textContent = `Записей: ${state.records.length} · ${fmtDur(total)}`;
+    if (!list.length) {
+      host.innerHTML = `<div class="empty">${q ? 'Ничего не найдено' : 'Записей пока нет — нажмите «Запись» на вкладке «Общее»'}</div>`;
+      return;
+    }
+    host.innerHTML = '';
+    list.forEach(r => {
+      const card = document.createElement('div');
+      card.className = 'rec-card' + (state.playing === r.id ? ' playing' : '');
+      card.setAttribute('role', 'button');
+      card.dataset.id = r.id;
+      const hasText = !!(r.text && r.text.trim());
+      const words = hasText ? r.text.trim().split(/\s+/).length : 0;
+      card.innerHTML = `
+        <div class="wave">${[38,64,90,52,74,44,86,58,40].map((h,i)=>`<i style="height:${h}%;animation-delay:${(i*0.07).toFixed(2)}s"></i>`).join('')}</div>
+        <div class="rec-main">
+          <div class="rec-title">${esc(r.title)}</div>
+          <div class="rec-meta">
+            <span>${fmtDur(r.dur)}</span><span>·</span><span>${esc(r.date)}</span>
+            <span class="tag ok">${esc(LANGS[r.lang] || r.lang)} · ${words} ${pluralWords(words)}</span>
+            <span class="tag">${esc(r.project)}</span>
+          </div>
+          ${q ? snippetFor(r, q) : ''}
+        </div>
+        <button class="playbtn" type="button" aria-label="Слушать">${state.playing === r.id ? IC.pause : IC.play}</button>`;
+      card.addEventListener('click', ev => {
+        if (ev.target.closest('.playbtn')) {
+          ev.stopPropagation();
+          togglePlay(r.id);
+          return;
+        }
+        openDetail(r.id);
+      });
+      host.appendChild(card);
+    });
+  }
+
+  function togglePlay(id) {
+    state.playing = state.playing === id ? null : id;
+    renderHistory();
+    const r = state.records.find(x => x.id === id);
+    if (state.playing === id) toast(`Воспроизведение: ${r ? r.title : ''}`);
+  }
+
+  // ---------- детали записи + плеер с волной (как голосовые в Telegram) ----------
+  const player = { rec: null, playing: false, pos: 0, speed: 1, last: 0, raf: 0, bars: null, canvas: null };
+
+  function waveBarsFor(rec, n) {
+    const rnd = mulberry32((rec.id * 2654435761) >>> 0);
+    const bars = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const env = 0.45 + 0.35 * Math.sin(i * 0.23 + rec.id) * Math.sin(i * 0.071 + 1.7);
+      bars[i] = Math.max(0.08, Math.min(1, 0.22 + 0.6 * rnd() * (0.55 + env)));
+    }
+    return bars;
+  }
+
+  function drawWave(canvas, bars, progress) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.clientWidth || 320, h = canvas.clientHeight || 66;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const accent = hexToRgb(cssVar('--accent'));
+    const accent2 = hexToRgb(cssVar('--accent-2'));
+    const muted = hexToRgb(cssVar('--muted'));
+    const n = bars.length;
+    const step = w / n;
+    const bw = Math.max(1.6, step * 0.62);
+    const mid = h / 2;
+    for (let i = 0; i < n; i++) {
+      const bh = Math.max(3, bars[i] * (h - 10));
+      const x = i * step + (step - bw) / 2;
+      const played = (i + 0.5) / n <= progress;
+      ctx.fillStyle = played ? rgba(mixRgb(accent, accent2, i / n), 0.95) : rgba(muted, 0.36);
+      const r = bw / 2;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x, mid - bh / 2, bw, bh, r);
+      else ctx.rect(x, mid - bh / 2, bw, bh);
+      ctx.fill();
+    }
+    if (progress > 0.0005) {
+      const px = Math.min(w - 1.5, Math.max(1.5, progress * w));
+      ctx.fillStyle = rgba([255, 255, 255], 0.85);
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(px - 1, 2, 2, h - 4, 1) : ctx.rect(px - 1, 2, 2, h - 4);
+      ctx.fill();
+    }
+  }
+
+  function updatePlayerUI() {
+    const r = player.rec;
+    if (!r) return;
+    const cur = $('#pCur');
+    if (cur) cur.textContent = fmtDur(Math.floor(player.pos));
+    const tg = $('#pToggle');
+    if (tg) tg.innerHTML = player.playing ? IC.pause : IC.play;
+    if (player.canvas && player.bars) {
+      drawWave(player.canvas, player.bars, r.dur > 0 ? player.pos / r.dur : 0);
+    }
+  }
+
+  function toggleDetailPlay() {
+    const r = player.rec;
+    if (!r) return;
+    if (!player.playing && player.pos >= r.dur - 0.05) player.pos = 0;
+    player.playing = !player.playing;
+    updatePlayerUI();
+  }
+
+  function tickDetailPlayer(now) {
+    if (!player.rec) return;
+    const dt = Math.min(0.1, (now - (player.last || now)) / 1000);
+    player.last = now;
+    if (player.playing) {
+      player.pos += dt * player.speed;
+      if (player.pos >= player.rec.dur) {
+        player.pos = player.rec.dur;
+        player.playing = false;
+      }
+      updatePlayerUI();
+    }
+    player.raf = requestAnimationFrame(tickDetailPlayer);
+  }
+
+  function stopDetailPlayer() {
+    player.playing = false;
+    if (player.raf) cancelAnimationFrame(player.raf);
+    player.raf = 0;
+    player.rec = null;
+    player.last = 0;
+  }
+
+  function setDetailPlayer(rec) {
+    stopDetailPlayer();
+    player.rec = rec;
+    player.pos = 0;
+    player.speed = 1;
+    player.playing = false;
+    const canvas = $('#dWave');
+    if (!canvas) return;
+    player.canvas = canvas;
+    player.bars = waveBarsFor(rec, 110);
+    drawWave(canvas, player.bars, 0);
+
+    let dragging = false;
+    const seekFromEvent = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX ?? (e.touches && e.touches[0].clientX) ?? 0) - rect.left;
+      const frac = Math.max(0, Math.min(1, x / rect.width));
+      player.pos = frac * rec.dur;
+      updatePlayerUI();
+    };
+    canvas.addEventListener('pointerdown', e => {
+      dragging = true;
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      seekFromEvent(e);
+    });
+    canvas.addEventListener('pointermove', e => { if (dragging) seekFromEvent(e); });
+    canvas.addEventListener('pointerup', () => { dragging = false; });
+    canvas.addEventListener('pointercancel', () => { dragging = false; });
+    $('#pToggle').addEventListener('click', toggleDetailPlay);
+    $$('.pskip').forEach(b => b.addEventListener('click', () => {
+      player.pos = Math.max(0, Math.min(rec.dur, player.pos + Number(b.dataset.sp)));
+      updatePlayerUI();
+    }));
+    $$('.spd').forEach(b => b.addEventListener('click', () => {
+      player.speed = parseFloat(b.dataset.speed);
+      $$('.spd').forEach(x => x.classList.toggle('on', x === b));
+    }));
+    $('#pDur').textContent = fmtDur(rec.dur);
+    updatePlayerUI();
+    tickDetailPlayer(performance.now());
+  }
+
+  function openDetail(id) {
+    const r = state.records.find(x => x.id === id);
+    if (!r) return;
+    stopDetailPlayer();
+    $('#detailTitle').textContent = r.title;
+    const words = r.text.trim() ? r.text.trim().split(/\s+/).length : 0;
+    const hasText = words > 0;
+    const spdList = [0.5, 0.75, 1, 1.25, 1.5, 2];
+    const body = $('#detailBody');
+    body.innerHTML = `
+      <div class="detail-meta">
+        <span>${fmtDur(r.dur)}</span><span>·</span><span>${esc(r.date)}</span><span>·</span>
+        <span>${esc(r.project)}</span><span>·</span><span>${hasText ? `${words} ${pluralWords(words)}` : 'текста нет'}</span>
+      </div>
+      <div class="player">
+        <button class="pbtn" id="pToggle" aria-label="Слушать">${IC.play}</button>
+        <button class="pskip" data-sp="-5" aria-label="Назад на 5 секунд">−5с</button>
+        <button class="pskip" data-sp="5" aria-label="Вперёд на 5 секунд">+5с</button>
+        <div class="ptime"><span id="pCur">0:00</span><span class="psep">/</span><span class="dur" id="pDur">${fmtDur(r.dur)}</span></div>
+      </div>
+      <canvas class="dwave" id="dWave" aria-label="Волна записи — тяните для перемотки"></canvas>
+      <div class="speedrow">
+        <span class="lbl">Скорость</span>
+        ${spdList.map(s => `<button class="spd${s === 1 ? ' on' : ''}" data-speed="${s}">${s}×</button>`).join('')}
+      </div>
+      <div class="detail-actions">
+        <button class="btn" id="dRetranscribe">${IC.refresh} Перетранскрибировать</button>
+        <button class="btn ${hasText ? '' : 'ghost'}" id="dCopy" ${hasText ? '' : 'disabled'}>${IC.copy} Копировать</button>
+        <button class="btn danger" id="dDelete">${IC.trash} Удалить</button>
+      </div>
+      <div class="section-label" style="margin-bottom:0">Текст · ${esc(LANGS[r.lang] || r.lang)}</div>
+      <div class="detail-text">${hasText ? esc(r.text) : '<span class="muted">Текста ещё нет. Нажмите «Перетранскрибировать» — распознавание идёт на устройстве, без интернета.</span>'}</div>`;
+    $('#dRetranscribe').addEventListener('click', () => {
+      if (!r.text) { r.text = 'Текст распознан заново на устройстве: запись про покупки — хлеб, молоко, яблоки.'; }
+      toast('Перетранскрибация завершена');
+      renderHistory();
+      openDetail(r.id);
+    });
+    $('#dCopy').addEventListener('click', () => toast('Текст скопирован'));
+    $('#dDelete').addEventListener('click', () => {
+      state.records = state.records.filter(x => x.id !== id);
+      closeSheets();
+      renderHistory();
+      toast('Запись удалена');
+    });
+    openSheet('detailSheet');
+    setDetailPlayer(r);
+  }
+
+  // ---------- шторки ----------
+  function openSheet(id) {
+    closeSheets();
+    $('#scrim').classList.add('on');
+    $('#' + id).classList.add('on');
+  }
+  function closeSheets() {
+    $('#scrim').classList.remove('on');
+    $$('.sheet').forEach(s => s.classList.remove('on'));
+    stopDetailPlayer();
+  }
+
+  // ---------- настройки / темы ----------
+  function renderThemes() {
+    const host = $('#themeGrid');
+    host.innerHTML = '';
+    THEMES.forEach(th => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'theme-card' + (state.theme === th.id ? ' on' : '');
+      b.innerHTML = `
+        <span class="swatch" style="background:${th.sw[0]}">
+          <i style="background:${th.sw[1]}"></i>
+          <i style="background:${th.sw[2]};width:65%"></i>
+          <i style="background:${th.sw[3]};width:40%"></i>
+        </span>
+        <span class="theme-name">${th.name}</span>
+        <span class="check">${IC.check}</span>`;
+      b.addEventListener('click', () => {
+        state.theme = th.id;
+        app.dataset.theme = th.id;
+        renderThemes();
+        try { localStorage.setItem('dictaphone.theme', th.id); } catch (e) {}
+      });
+      host.appendChild(b);
+    });
+  }
+
+  // ---------- язык ----------
+  function setLang(lang) {
+    state.lang = lang;
+    $$('#langSeg2 button').forEach(b => b.classList.toggle('on', b.dataset.lang === lang));
+  }
+
+  // ---------- вкладки ----------
+  function setTab(tab) {
+    state.tab = tab;
+    app.dataset.tab = tab;
+    $$('.tab').forEach(b => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('.page').forEach(p => p.classList.toggle('on', p.dataset.page === tab));
+    if (tab === 'history') renderHistory();
+  }
+
+  // ---------- живая расшифровка ----------
+  function renderLiveText() {
+    const host = $('#liveText');
+    if (state.revealed === 0) {
+      host.innerHTML = '<span class="ph">Слушаю…</span>';
+      return;
+    }
+    const words = PHRASE.slice(0, state.revealed);
+    const done = words.slice(0, Math.max(0, words.length - 1));
+    const partial = words.slice(Math.max(0, words.length - 1));
+    host.innerHTML = esc(done.join(' ')) + (partial.length ? ` <span class="partial">${esc(partial.join(' '))}</span>` : '');
+  }
+
+  const REC_SVG = {
+    idle: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="6.5"/></svg>',
+    recording: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6.6" y="5.5" width="3.6" height="13" rx="1.2"/><rect x="13.8" y="5.5" width="3.6" height="13" rx="1.2"/></svg>',
+    paused: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10-6.5z"/></svg>'
+  };
+
+  function updateRecUI() {
+    const m = state.mode;
+    app.dataset.rec = m;
+    const btn = $('#recBtn');
+    btn.innerHTML = '<span class="ring"></span>' + REC_SVG[m];
+    btn.setAttribute('aria-label', m === 'idle' ? 'Начать запись' : m === 'recording' ? 'Пауза' : 'Продолжить запись');
+    $('#stopBtn').classList.toggle('on', m !== 'idle');
+    $('#statusText').textContent = m === 'idle'
+      ? 'Готов к записи'
+      : m === 'recording'
+        ? 'Идёт запись'
+        : 'Пауза';
+  }
+
+  function startRecording() {
+    state.mode = 'recording';
+    state.elapsedAccum = 0;
+    state.startTs = performance.now();
+    state.elapsed = 0;
+    state.revealed = 0;
+    state.lastReveal = 0;
+    state.rings = [];
+    updateRecUI();
+    renderLiveText();
+    // реальная волна по микрофону (если браузер даст доступ), иначе — симуляция речи
+    state.micAnalyser = null;
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+        if (state.mode === 'idle') { stream.getTracks().forEach(t => t.stop()); return; }
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = ctx.createMediaStreamSource(stream);
+        const an = ctx.createAnalyser();
+        an.fftSize = 512;
+        src.connect(an);
+        state.micAnalyser = an;
+        state.micBuf = new Uint8Array(an.fftSize);
+        state.micStream = stream;
+        state.micCtx = ctx;
+      }).catch(() => {});
+    }
+    if (state.endpointMode === 'remote') toast('Распознавание через свой эндпоинт');
+  }
+
+  function pauseToggle() {
+    if (state.mode === 'recording') {
+      state.elapsedAccum += (performance.now() - state.startTs) / 1000;
+      state.mode = 'paused';
+      if (state.micCtx && state.micCtx.state === 'running') state.micCtx.suspend().catch(() => {});
+      updateRecUI();
+    } else if (state.mode === 'paused') {
+      state.startTs = performance.now();
+      state.mode = 'recording';
+      if (state.micCtx && state.micCtx.state === 'suspended') state.micCtx.resume().catch(() => {});
+      updateRecUI();
+    }
+  }
+
+  function stopRecording() {
+    if (state.mode === 'idle') return;
+    if (state.mode === 'recording') {
+      state.elapsedAccum += (performance.now() - state.startTs) / 1000;
+    }
+    state.mode = 'idle';
+    if (state.micStream) { state.micStream.getTracks().forEach(t => t.stop()); state.micStream = null; }
+    if (state.micCtx) { state.micCtx.close().catch(() => {}); state.micCtx = null; }
+    state.micAnalyser = null;
+    const dur = Math.max(1, state.elapsedAccum);
+    const text = PHRASE.slice(0, state.revealed).join(' ');
+    const rec = {
+      id: state.nextId++,
+      title: `Запись ${nowLabel()}`,
+      dur: Math.round(dur),
+      date: nowLabel(),
+      project: state.projects[state.project].name,
+      lang: state.lang,
+      text,
+    };
+    state.records.unshift(rec);
+    state.elapsedAccum = 0;
+    state.elapsed = 0;
+    state.revealed = 0;
+    $('#timer').textContent = '0:00.0';
+    updateRecUI();
+    renderLiveText();
+    renderHistory();
+    toast(text ? 'Запись сохранена, текст расшифрован' : 'Запись сохранена');
+  }
+
+  // ---------- орб (сфера + волны) ----------
+  const orb = $('#orb');
+  const octx = orb.getContext('2d');
+
+  function resizeOrb() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = orb.parentElement.clientWidth;
+    orb.width = Math.round(size * dpr);
+    orb.height = Math.round(size * dpr);
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    orb._cssW = size;
+  }
+
+  function cssVar(name, fallback) {
+    const v = getComputedStyle(app).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+  function hexToRgb(hex) {
+    hex = hex.trim();
+    if (hex.startsWith('#')) {
+      if (hex.length === 4) hex = '#' + hex[1]+hex[1]+hex[2]+hex[2]+hex[3]+hex[3];
+      const n = parseInt(hex.slice(1), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const m = hex.match(/rgba?\(([^)]+)\)/);
+    if (m) return m[1].split(',').map((x, i) => i < 3 ? parseFloat(x) : 1);
+    return [47, 155, 255];
+  }
+  function rgba(rgb, a) { return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`; }
+  function mixRgb(a, b, k) {
+    k = Math.max(0, Math.min(1, k));
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * k),
+      Math.round(a[1] + (b[1] - a[1]) * k),
+      Math.round(a[2] + (b[2] - a[2]) * k),
+    ];
+  }
+
+  let t0 = performance.now();
+  let lastFrame = t0;
+  let ringClock = 0;
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastFrame) / 1000);
+    lastFrame = now;
+    const t = (now - t0) / 1000;
+    const active = state.mode === 'recording';
+    const paused = state.mode === 'paused';
+
+    // уровень: речь с микрофона или симуляция; на паузе — тишина
+    let target = 0;
+    if (active) {
+      if (state.micAnalyser) {
+        state.micAnalyser.getByteTimeDomainData(state.micBuf);
+        let sum = 0;
+        for (let i = 0; i < state.micBuf.length; i++) {
+          const v = (state.micBuf[i] - 128) / 128;
+          sum += v * v;
+        }
+        target = Math.min(1, Math.sqrt(sum / state.micBuf.length) * 3.2 + 0.06);
+      } else {
+        const slow = 0.42 + 0.22 * Math.sin(t * 2.7) + 0.14 * Math.sin(t * 6.1 + 1.3);
+        const burst = Math.sin(t * 0.9 + 0.4) > 0.72 ? 0.28 : 0;
+        target = Math.max(0, Math.min(1, slow + burst + 0.06 * Math.sin(t * 17)));
+      }
+    } else if (paused) {
+      target = 0.04;
+    } else {
+      target = 0.07 + 0.03 * Math.sin(t * 1.5);
+    }
+    state.level += (target - state.level) * Math.min(1, dt * 10);
+
+    // таймер и живой текст (на паузе время стоит)
+    if (state.mode === 'recording') {
+      state.elapsed = state.elapsedAccum + (now - state.startTs) / 1000;
+    } else if (paused) {
+      state.elapsed = state.elapsedAccum;
+    } else {
+      state.elapsed = 0;
+    }
+    if (state.mode !== 'idle') $('#timer').textContent = fmtMinSec(state.elapsed);
+    if (active && state.elapsed - state.lastReveal > 0.55 && state.revealed < PHRASE.length) {
+      state.lastReveal = state.elapsed;
+      state.revealed++;
+      renderLiveText();
+    }
+    if (active) {
+      ringClock += dt;
+      if (ringClock > 0.9) { ringClock = 0; state.rings.push({ r: 0.2, a: 0.5 }); }
+    }
+
+    // три полосы bass/mid/high, как в референсах (в приложении — из FFT микрофона),
+    // с плавным lerp ~0.1 на кадр, поэтому волны/пики поднимаются без рывков
+    const bt = active ? Math.min(1, state.level * 0.95)
+             : paused ? 0 : 0.06 + 0.03 * Math.sin(t * 1.3);
+    const mt = active ? state.level * (0.5 + 0.4 * Math.sin(t * 2.1 + 0.6))
+             : paused ? 0 : 0.05 + 0.03 * Math.sin(t * 1.7 + 1.0);
+    const ht = active ? state.level * (0.35 + 0.35 * Math.sin(t * 7.3) * Math.sin(t * 3.1 + 1.2))
+             : paused ? 0 : 0.04;
+    const kb = 1 - Math.exp(-dt * 6.0), km = 1 - Math.exp(-dt * 7.5), kh = 1 - Math.exp(-dt * 10.0);
+    state.bands.bass += (bt - state.bands.bass) * kb;
+    state.bands.mid += (mt - state.bands.mid) * km;
+    state.bands.high += (ht - state.bands.high) * kh;
+
+    if (orb.parentElement.clientWidth && orb.parentElement.clientWidth !== orb._cssW) resizeOrb();
+    if (state.vis === 'sphere') drawOrb(t);
+    else if (state.vis === 'wave') drawField(t);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- визуализация «Волна»: поле точек-«гладь» (референс ai_studio_code 17) ----------
+  // Плоское поле точек на плоскости XZ, камера (0, 50, 150) смотрит в начало координат (~18° вниз),
+  // без вращения. bass — крупные медленные волны по Y: sin(x·k + t/2)·sin(z·k + t/2)·bass·A;
+  // mid — «потоки/рябь» (сумма наклонных синусов вместо шума)·mid·A; high — мелкое мерцание x/z.
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const FIELD = (() => {
+    const rnd = mulberry32(150150);
+    const NX = 64, NZ = 46, SPREAD = 400;
+    const arr = new Float32Array(NX * NZ * 4); // x, z, seed, size
+    let k = 0;
+    for (let iz = 0; iz < NZ; iz++) {
+      for (let ix = 0; ix < NX; ix++) {
+        arr[k++] = (ix / (NX - 1) - 0.5) * SPREAD + (rnd() - 0.5) * (SPREAD / NX) * 0.7;
+        arr[k++] = (iz / (NZ - 1) - 0.5) * SPREAD * 1.3 + (rnd() - 0.5) * (SPREAD / NZ) * 0.7;
+        arr[k++] = rnd();
+        arr[k++] = 0.55 + rnd() * 0.85;
+      }
+    }
+    arr.count = NX * NZ;
+    return arr;
+  })();
+
+  function drawField(t) {
+    const W = orb.width, H = orb.height;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = W / dpr, h = H / dpr;
+    octx.clearRect(0, 0, w, h);
+    const accent = hexToRgb(cssVar('--accent'));
+    const accent2 = hexToRgb(cssVar('--accent-2'));
+    const bands = state.bands;
+    const cx = w / 2, cy = h * 0.56;
+    const f = w * 0.42;
+    const unit = w / 280;
+
+    // мягкая дымка у горизонта
+    const halo = octx.createRadialGradient(cx, cy, 0, cx, cy, w * 0.68);
+    halo.addColorStop(0, rgba(accent, 0.10 + bands.bass * 0.14));
+    halo.addColorStop(0.55, rgba(accent2, 0.05 + bands.bass * 0.06));
+    halo.addColorStop(1, rgba(accent2, 0));
+    octx.fillStyle = halo;
+    octx.fillRect(0, 0, w, h);
+
+    // камера из референса: C = (0, 50, 150) → lookAt(0,0,0)
+    // F = normalize(-C) = (0, -0.3162, -0.9487); Up = (0, 0.9487, -0.3162)
+    const Fy = -0.316228, Fz = -0.948683;
+    const Uy = 0.948683, Uz = -0.316228;
+    const camH = 50, camZ = 150;
+    const bassAmp = bands.bass * 42;
+    const midAmp = bands.mid * 11;
+
+    octx.save();
+    octx.globalCompositeOperation = 'lighter';
+    const n = FIELD.count;
+    for (let i = 0; i < n; i++) {
+      let x = FIELD[i * 4], z = FIELD[i * 4 + 1];
+      const seed = FIELD[i * 4 + 2], sz = FIELD[i * 4 + 3];
+
+      // BASS: крупные медленные волны по Y (как в референсе, с чуть более чистым k)
+      // MID: рябь/потоки; HIGH: быстрое мерцание по x/z
+      let y = Math.sin(x * 0.035 + t * 0.5) * Math.sin(z * 0.035 + t * 0.5) * bassAmp;
+      y += (Math.sin(x * 0.020 + t * 0.20) * Math.cos(z * 0.023 - t * 0.17)
+          + 0.5 * Math.sin((x + z) * 0.031 + t * 0.27)
+          + 0.35 * Math.sin(x * 0.052 - z * 0.017 - t * 0.33)) * midAmp;
+      const flicker = Math.sin(t * 20.0 + seed * 100.0) * bands.high * 2.0;
+      const wobble = Math.sin(t * 1.1 + seed * 6.283 + x * 0.004) * midAmp * 0.35;
+      x += flicker; z += flicker; y += wobble;
+
+      const dy = y - camH, dz = z - camZ;
+      const depth = dy * Fy + dz * Fz;
+      if (depth < 14) continue; // за камерой
+      const up = dy * Uy + dz * Uz;
+      const sx = cx + f * x / depth;
+      const sy = cy - f * up / depth;
+      if (sx < -4 || sx > w + 4 || sy < -4 || sy > h + 4) continue;
+
+      // высота → цвет (акцент → белый) и яркость; дальние ряды тусклее
+      const hb = Math.min(1, Math.max(0, (y + 14) / 34));
+      const farK = Math.min(1, Math.max(0, (depth - 40) / 360));
+      const tw = 0.60 + 0.40 * Math.pow(Math.sin(t * (0.9 + seed * 1.7) + seed * 30.0), 2) * (0.45 + 0.55 * bands.high);
+      let tone = mixRgb(accent, accent2, hb);
+      tone = mixRgb(tone, [240, 246, 255], 0.22 + hb * 0.55);
+      const alpha = (0.62 - 0.40 * farK) * tw * (0.42 + 0.58 * hb) * (0.90 + 0.25 * bands.bass);
+      const rad = Math.max(0.45, 2.0 * sz * unit * (1 - 0.32 * farK) * (1 + bands.bass * 0.35));
+      octx.beginPath();
+      octx.arc(sx, sy, rad, 0, Math.PI * 2);
+      octx.fillStyle = rgba(tone, Math.min(1, alpha));
+      octx.fill();
+      if (hb > 0.55) {
+        octx.beginPath();
+        octx.arc(sx, sy, rad * 2.4, 0, Math.PI * 2);
+        octx.fillStyle = rgba(tone, Math.min(1, (hb - 0.4) * 0.22));
+        octx.fill();
+      }
+    }
+    octx.restore();
+  }
+
+  // ---------- визуализация «Сфера» (по референсу Synesthesia, Mic.html) ----------
+  // Облако точек в оболочке шара (r = 1..1.30), белые «жучки» с лёгкой примесью акцента.
+  // Каждая частица привязана к своей «частоте» (seed): fa = спектр(seed, bands);
+  // дрожание w = sin(t·2 + seed·37 + i·0.35)·fa·0.085 по всем осям, бас плавно раздувает
+  // оболочку (×(1 + bass·0.16)) и она так же плавно возвращается. Медленное вращение вокруг Y.
+  const ORB = { N: 4200, SHELL: 0.30, SPIN: 0.06, CAM_Z: 2.6 };
+
+  const DOTS = (() => {
+    const rnd = mulberry32(20261228);
+    const n = ORB.N;
+    const arr = new Float32Array(n * 5); // dir xyz, shell r, seed
+    for (let i = 0; i < n; i++) {
+      const th = rnd() * Math.PI * 2;
+      const ph = Math.acos(2 * rnd() - 1); // равномерно по сфере, как в Synesthesia
+      arr[i * 5] = Math.sin(ph) * Math.cos(th);
+      arr[i * 5 + 1] = Math.sin(ph) * Math.sin(th);
+      arr[i * 5 + 2] = Math.cos(ph);
+      arr[i * 5 + 3] = 1 + rnd() * ORB.SHELL;
+      arr[i * 5 + 4] = rnd();
+    }
+    return arr;
+  })();
+
+  // «Спектр» частицы: низкие «частоты» (seed→0) дают бас, средние — mid, верха мерцают.
+  function spectrumAt(u, t, bands) {
+    const low = bands.bass * (1 - u * 0.75);
+    const midv = bands.mid * (0.25 + 0.75 * Math.pow(Math.sin(u * 9.1 + t * 1.7), 2));
+    const hi = bands.high * Math.pow(Math.sin(t * 9.3 + u * 47.0), 2) * u;
+    return Math.min(1, low + midv * 0.7 + hi * 0.8);
+  }
+
+  function drawOrb(t) {
+    const W = orb.width, H = orb.height;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = W / dpr, cx = size / 2, cy = size / 2;
+    octx.clearRect(0, 0, size, size);
+    const accent = hexToRgb(cssVar('--accent'));
+    const accent2 = hexToRgb(cssVar('--accent-2'));
+    const bands = state.bands;
+    const baseR = size * 0.33;
+    const focal = baseR * ORB.CAM_Z;
+    const unit = size / 280;
+
+    const halo = octx.createRadialGradient(cx, cy, 0, cx, cy, size * 0.68);
+    halo.addColorStop(0, rgba(accent, 0.07 + bands.bass * 0.12));
+    halo.addColorStop(0.55, rgba(accent2, 0.04 + bands.bass * 0.05));
+    halo.addColorStop(1, rgba(accent2, 0));
+    octx.fillStyle = halo;
+    octx.fillRect(0, 0, size, size);
+
+    const yaw = t * ORB.SPIN;
+    const cyw = Math.cos(yaw), syw = Math.sin(yaw);
+
+    octx.save();
+    octx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < ORB.N; i++) {
+      const dx = DOTS[i * 5], dy = DOTS[i * 5 + 1], dz = DOTS[i * 5 + 2];
+      const shell = DOTS[i * 5 + 3], seed = DOTS[i * 5 + 4];
+      const fa = spectrumAt(seed, t, bands);
+      // дрожание от «своей» частоты (как w в Synesthesia) — одинаково по осям
+      const wob = Math.sin(t * 2.0 + seed * 37.0 + i * 0.35) * fa * 0.085;
+      // бас плавно раздувает оболочку; при затухании частицы возвращаются в оболочку
+      const rad = shell * (1 + bands.bass * 0.16);
+      const x = dx * rad + wob, y = dy * rad + wob, z = dz * rad + wob;
+      // медленный поворот вокруг Y
+      const x1 = cyw * x + syw * z, z1 = -syw * x + cyw * z, y1 = y;
+      const denom = ORB.CAM_Z - z1;
+      if (denom < 0.3) continue;
+      const scale = focal / denom;
+      const sx = cx + x1 * scale, sy = cy - y1 * scale;
+      if (sx < -4 || sx > size + 4 || sy < -4 || sy > size + 4) continue;
+      const front = Math.min(1, Math.max(0, z1 * 0.5 / 1.2 + 0.5));
+      const tw = 0.85 + 0.15 * Math.sin(t * (1.1 + seed * 2.4) + seed * 40.0);
+      const bright = (0.44 + 0.42 * front) * (0.55 + 0.45 * fa) * tw;
+      const col = mixRgb([236, 242, 255], mixRgb(accent, accent2, seed), 0.30);
+      const rDot = (0.95 + 0.55 * front) * unit;
+      octx.beginPath();
+      octx.arc(sx, sy, rDot, 0, Math.PI * 2);
+      octx.fillStyle = rgba(col, Math.min(1, bright));
+      octx.fill();
+      if (fa > 0.3) {
+        octx.beginPath();
+        octx.arc(sx, sy, rDot * 2.4, 0, Math.PI * 2);
+        octx.fillStyle = rgba(col, Math.min(1, bright * 0.18 * fa));
+        octx.fill();
+      }
+    }
+    octx.restore();
+  }
+
+  // ---------- обработчики ----------
+  $('#recBtn').addEventListener('click', () => {
+    if (state.mode === 'idle') startRecording();
+    else pauseToggle();
+  });
+  $('#stopBtn').addEventListener('click', stopRecording);
+  $$('#modeSeg button').forEach(b => b.addEventListener('click', () => {
+    state.endpointMode = b.dataset.mode;
+    $$('#modeSeg button').forEach(x => x.classList.toggle('on', x.dataset.mode === state.endpointMode));
+    $('#endpointBox').classList.toggle('on', state.endpointMode === 'remote');
+    try { localStorage.setItem('dictaphone.endpointMode', state.endpointMode); } catch (e) {}
+  }));
+  $('#endpointInput').addEventListener('input', e => {
+    state.endpoint = e.target.value.trim();
+    try { localStorage.setItem('dictaphone.endpoint', state.endpoint); } catch (e) {}
+  });
+  // нормализуем адрес при уходе из поля: http:// и https:// — оба допустимы,
+  // без схемы считаем локальный сервер (http://), прочие схемы отклоняем
+  function normalizeEndpoint(raw) {
+    let v = (raw || '').trim();
+    if (!v) return '';
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(v)) v = 'http://' + v;
+    const m = v.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+    if (!m) return null;
+    const scheme = m[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') return null;
+    return v;
+  }
+  $('#endpointInput').addEventListener('change', e => {
+    const norm = normalizeEndpoint(e.target.value);
+    if (norm === null) {
+      toast('Адрес должен начинаться с http:// или https://');
+      e.target.value = state.endpoint;
+      return;
+    }
+    e.target.value = norm;
+    state.endpoint = norm;
+    try { localStorage.setItem('dictaphone.endpoint', norm); } catch (err) {}
+  });
+  $$('.tab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  $$('#langSeg2 button').forEach(b => b.addEventListener('click', () => setLang(b.dataset.lang)));
+
+  function setVis(v) {
+    state.vis = v;
+    $$('#visSeg button').forEach(b => b.classList.toggle('on', b.dataset.vis === v));
+    orb.closest('.orb-wrap').classList.toggle('is-off', v === 'none');
+    try { localStorage.setItem('dictaphone.vis', v); } catch (e) {}
+  }
+  $$('#visSeg button').forEach(b => b.addEventListener('click', () => setVis(b.dataset.vis)));
+  (function initVis() {
+    let saved = null;
+    try { saved = localStorage.getItem('dictaphone.vis'); } catch (e) {}
+    setVis(saved === 'sphere' || saved === 'none' || saved === 'wave' ? saved : 'wave');
+  })();
+  $('#btnSettings').addEventListener('click', () => { renderThemes(); openSheet('settingsSheet'); });
+  $('#settingsClose').addEventListener('click', closeSheets);
+  $('#detailClose').addEventListener('click', closeSheets);
+  $('#scrim').addEventListener('click', closeSheets);
+  $('#btnOpenFolder').addEventListener('click', () => toast('Открытие папки проекта'));
+  $('#searchInput').addEventListener('input', e => { state.search = e.target.value; renderHistory(); });
+  window.addEventListener('resize', () => { resizeOrb(); });
+
+  // ---------- старт ----------
+  try {
+    const saved = localStorage.getItem('dictaphone.theme');
+    if (saved && THEMES.some(t => t.id === saved)) { state.theme = saved; }
+    if (localStorage.getItem('dictaphone.endpointMode') === 'remote') state.endpointMode = 'remote';
+    state.endpoint = localStorage.getItem('dictaphone.endpoint') || '';
+  } catch (e) {}
+  app.dataset.theme = state.theme;
+  $$('#modeSeg button').forEach(x => x.classList.toggle('on', x.dataset.mode === state.endpointMode));
+  $('#endpointBox').classList.toggle('on', state.endpointMode === 'remote');
+  $('#endpointInput').value = state.endpoint;
+  resizeOrb();
+  renderProjects();
+  renderThemes();
+  renderHistory();
+  setLang('ru');
+  updateRecUI();
+  renderLiveText();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

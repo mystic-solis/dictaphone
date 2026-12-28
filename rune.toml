@@ -1,0 +1,10 @@
+[dev]
+patch = ["src/view.rs", "src/app.rs"]
+features = []
+bin = "dictaphone"
+
+[android]
+sources = ["android/src"]
+res = "android/res"
+jni_libs = ["android/jniLibs"]
+compact = true
