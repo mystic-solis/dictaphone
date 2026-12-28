@@ -236,7 +236,17 @@ fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
 
 /// Аддитивно добавить мягкую точку радиуса `r` в буфер.
 #[allow(clippy::too_many_arguments)]
-fn splat(out: &mut [u8], w: u32, h: u32, x: f32, y: f32, r: f32, col: [f32; 3], alpha: f32) {
+fn splat(
+    out: &mut [u8],
+    w: u32,
+    h: u32,
+    x: f32,
+    y: f32,
+    r: f32,
+    col: [f32; 3],
+    alpha: f32,
+    over: bool,
+) {
     if r <= 0.05 || alpha <= 0.0 || !x.is_finite() || !y.is_finite() {
         return;
     }
@@ -261,10 +271,21 @@ fn splat(out: &mut [u8], w: u32, h: u32, x: f32, y: f32, r: f32, col: [f32; 3], 
                 continue;
             }
             let i = ((py as u32 * w + px as u32) * 4) as usize;
-            let v = |old: u8, add: f32| -> u8 { (old as f32 + add * cov).clamp(0.0, 255.0) as u8 };
-            out[i] = v(out[i], cr);
-            out[i + 1] = v(out[i + 1], cg);
-            out[i + 2] = v(out[i + 2], cb);
+            if over {
+                // светлый фон: обычное наложение с альфой (аддитивно белое на белом не видно)
+                let a = (alpha * cov).clamp(0.0, 1.0);
+                let v = |old: u8, c: f32| -> u8 {
+                    (old as f32 * (1.0 - a) + c * a).clamp(0.0, 255.0) as u8
+                };
+                out[i] = v(out[i], col[0]);
+                out[i + 1] = v(out[i + 1], col[1]);
+                out[i + 2] = v(out[i + 2], col[2]);
+            } else {
+                let v = |old: u8, add: f32| -> u8 { (old as f32 + add * cov).clamp(0.0, 255.0) as u8 };
+                out[i] = v(out[i], cr);
+                out[i + 1] = v(out[i + 1], cg);
+                out[i + 2] = v(out[i + 2], cb);
+            }
             out[i + 3] = 255;
         }
     }
@@ -272,7 +293,18 @@ fn splat(out: &mut [u8], w: u32, h: u32, x: f32, y: f32, r: f32, col: [f32; 3], 
 
 /// Аддитивно добавить гауссово пятно (как `spot_kernel` в dotsphere).
 #[allow(clippy::too_many_arguments)]
-fn splat_gauss(out: &mut [u8], w: u32, h: u32, x: f32, y: f32, r: i32, sigma: f32, rgb: [f32; 3], gain: f32) {
+fn splat_gauss(
+    out: &mut [u8],
+    w: u32,
+    h: u32,
+    x: f32,
+    y: f32,
+    r: i32,
+    sigma: f32,
+    rgb: [f32; 3],
+    gain: f32,
+    over: bool,
+) {
     let r = r.max(1);
     let inv = 1.0 / (2.0 * sigma * sigma);
     let x0 = (x.floor() as i32 - r).max(0);
@@ -288,9 +320,17 @@ fn splat_gauss(out: &mut [u8], w: u32, h: u32, x: f32, y: f32, r: i32, sigma: f3
                 continue;
             }
             let i = ((py as u32 * w + px as u32) * 4) as usize;
-            let add = k * gain;
-            for c in 0..3 {
-                out[i + c] = (out[i + c] as f32 + rgb[c] * add).clamp(0.0, 255.0) as u8;
+            if over {
+                // на светлом фоне `gain` — это альфа (0..1), рисуем обычным наложением
+                let a = (k * gain).clamp(0.0, 1.0);
+                for c in 0..3 {
+                    out[i + c] = (out[i + c] as f32 * (1.0 - a) + rgb[c] * a).clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                let add = k * gain;
+                for c in 0..3 {
+                    out[i + c] = (out[i + c] as f32 + rgb[c] * add).clamp(0.0, 255.0) as u8;
+                }
             }
             out[i + 3] = 255;
         }
@@ -510,15 +550,17 @@ impl Vis {
             px[2] = bg[2];
             px[3] = 255;
         }
+        let lum = (bg[0] as f32 * 0.2126 + bg[1] as f32 * 0.7152 + bg[2] as f32 * 0.0722) / 255.0;
+        let light = lum > 0.5;
         let a = [accent[0] as f32, accent[1] as f32, accent[2] as f32];
         let a2 = [accent2[0] as f32, accent2[1] as f32, accent2[2] as f32];
         let bass = bands[0].max(0.0);
         let mid = bands[1].max(0.0);
         let high = bands[2].max(0.0);
         match mode {
-            VisMode::Sphere => self.render_sphere(w, h, t, [bass, mid, high], sphere, a, a2, out),
+            VisMode::Sphere => self.render_sphere(w, h, t, [bass, mid, high], sphere, a, a2, light, out),
             VisMode::DotSphere => {
-                self.render_dot_sphere(w, h, t, bass.clamp(0.0, 1.0), dots, a, out)
+                self.render_dot_sphere(w, h, t, bass.clamp(0.0, 1.0), dots, a, light, out)
             }
             VisMode::None => {}
         }
@@ -536,6 +578,7 @@ impl Vis {
         prm: &SphereParams,
         accent: [f32; 3],
         accent2: [f32; 3],
+        light: bool,
         out: &mut Vec<u8>,
     ) {
         let n = prm.count.max(0.0).round() as usize;
@@ -555,7 +598,9 @@ impl Vis {
         let focal = base_r * cam_z;
         let unit = size / 280.0 * prm.dot.max(0.0);
 
-        halo(out, w, h, cx, cy, wf.max(hf) * 0.72, accent, 0.07 + b[0] * 0.12, accent2, 0.04 + b[0] * 0.05);
+        if !light {
+            halo(out, w, h, cx, cy, wf.max(hf) * 0.72, accent, 0.07 + b[0] * 0.12, accent2, 0.04 + b[0] * 0.05);
+        }
 
         let white = [236.0f32, 242.0, 255.0];
         let yaw = t * prm.spin;
@@ -599,21 +644,26 @@ impl Vis {
                     ((h >> 8) & 255) as f32,
                     (h & 255) as f32,
                 ]
+            } else if light {
+                // на светлом фоне — цветными чернилами темы, а не белым
+                mix(accent, accent2, seed)
             } else {
                 let tint = mix(accent, accent2, seed);
                 mix(white, tint, 0.30)
             };
             // чёткая точка: маленькое ядро и узкая сигма (широкий гаусс даёт «мутность»)
             let r_dot = (0.58 + 0.36 * front) * unit;
+            let gain = if light { (bright * 0.95).clamp(0.0, 1.0) } else { bright * 0.92 };
             splat_gauss(
                 out, w, h, sx, sy,
                 1.max((r_dot * 1.4).round() as i32),
                 (r_dot * 0.50).max(0.30),
                 col,
-                bright * 0.92,
+                gain,
+                light,
             );
             if fa > 0.5 && bright_gain > 0.0 {
-                splat(out, w, h, sx, sy, r_dot * 2.0, col, bright * 0.10 * fa);
+                splat(out, w, h, sx, sy, r_dot * 2.0, col, bright * 0.10 * fa, light);
             }
         }
     }
@@ -628,6 +678,7 @@ impl Vis {
         audio: f32,
         prm: &DotSphereParams,
         accent: [f32; 3],
+        light: bool,
         out: &mut Vec<u8>,
     ) {
         let n = prm.n_dots.max(0.0).round() as usize;
@@ -657,8 +708,12 @@ impl Vis {
         let sigma = (prm.dot_size * 0.62 / prm.clarity.max(0.05)).max(0.15);
         let kr = prm.dot_size.max(1.0).round() as i32;
         let rgb = if prm.color_hex == 0 {
-            // «Авто»: холодный белый с лёгким оттенком акцента темы
-            mix([244.0, 248.0, 255.0], accent, 0.18)
+            // «Авто»: на тёмных темах — холодный белый с оттенком акцента, на светлых — акцент
+            if light {
+                mix(accent, [0.0, 0.0, 0.0], 0.12)
+            } else {
+                mix([244.0, 248.0, 255.0], accent, 0.18)
+            }
         } else {
             let h = prm.color_hex;
             [
@@ -740,10 +795,16 @@ impl Vis {
             let twinkle = 0.75 + 0.25 * fsin(t * (1.3 + 2.7 * seed) + seed * 40.0);
             let bright = (0.56 + 0.52 * limb) * depth * twinkle;
             // 6. гауссово пятно точки (калибровка: DOT_GAIN=100 → ~1.1 к цвету на центр пятна)
-            let k_gain = gain * 0.011;
-            splat_gauss(out, w, h, sx, sy, kr, sigma, rgb, bright * k_gain);
-            if glow > 0.001 {
-                splat_gauss(out, w, h, sx, sy, kr * 3, sigma * 3.0, rgb, bright * glow * 0.011);
+            if light {
+                // светлый фон: наложение с альфой; DOT_GAIN влияет на насыщенность
+                let a = (bright * (0.55 + gain * 0.0045)).clamp(0.0, 1.0);
+                splat_gauss(out, w, h, sx, sy, kr, sigma, rgb, a, true);
+            } else {
+                let k_gain = gain * 0.011;
+                splat_gauss(out, w, h, sx, sy, kr, sigma, rgb, bright * k_gain, false);
+                if glow > 0.001 {
+                    splat_gauss(out, w, h, sx, sy, kr * 3, sigma * 3.0, rgb, bright * glow * 0.011, false);
+                }
             }
         }
     }

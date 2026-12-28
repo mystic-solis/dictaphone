@@ -42,6 +42,7 @@ fn store_roundtrip() {
         duration: 1.0,
         source: "mic".into(),
         origin: String::new(),
+        ai_results: Vec::new(),
         transcripts: vec![store::Transcript {
             lang: "ru".into(),
             created_at: store::now_unix(),

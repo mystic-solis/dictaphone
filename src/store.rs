@@ -31,6 +31,63 @@ pub struct Transcript {
     pub words: Vec<Word>,
 }
 
+/// Результат ИИ-действия над записью (Markdown); хранится рядом с оригиналом.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct AiResult {
+    /// Название действия («Структурировать», «Кратко», …).
+    #[serde(default)]
+    pub action: String,
+    /// Промпт действия на момент генерации (чтобы можно было перегенерировать).
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub text: String,
+    /// Модель, сделавшая результат (подпись).
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// Настраиваемое ИИ-действие: имя кнопки + промпт задачи.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiAction {
+    pub name: String,
+    pub prompt: String,
+}
+
+/// Стандартные ИИ-действия (можно править/добавлять/удалять в настройках).
+pub fn default_ai_actions() -> Vec<AiAction> {
+    vec![
+        AiAction {
+            name: "Структурировать".into(),
+            prompt: "Оформи текст как Markdown: короткий заголовок `##`, затем список дел и \
+                     покупок. Каждый пункт — отдельной строкой в формате `- [ ] пункт`. \
+                     Ничего не добавляй от себя."
+                .into(),
+        },
+        AiAction {
+            name: "Кратко".into(),
+            prompt: "Сделай краткое содержание текста: 3–6 пунктов маркированного списка `- `, \
+                     только суть, без воды."
+                .into(),
+        },
+        AiAction {
+            name: "Задачи".into(),
+            prompt: "Выдели все задачи, поручения и покупки. Каждый пункт — отдельной строкой \
+                     в формате `- [ ] пункт`, коротко, в повелительном наклонении. Если задач \
+                     нет — напиши «Задач нет»."
+                .into(),
+        },
+        AiAction {
+            name: "Письмо".into(),
+            prompt: "Оформи текст как вежливое деловое письмо: приветствие, суть, завершение. \
+                     Ничего не добавляй от себя."
+                .into(),
+        },
+    ]
+}
+
 /// Запись в библиотеке.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
@@ -48,6 +105,9 @@ pub struct Item {
     /// Исходный файл (путь) для импортированных/найденных в папке записей; пусто для микрофона.
     #[serde(default)]
     pub origin: String,
+    /// Результаты ИИ-действий (Markdown). Оригинал транскрипции не меняется.
+    #[serde(default)]
+    pub ai_results: Vec<AiResult>,
 }
 
 impl Item {
@@ -222,6 +282,31 @@ pub struct SettingsFile {
     pub custom_bg: u32,
     #[serde(default = "default_custom_accent")]
     pub custom_accent: u32,
+    /// ИИ-обработка расшифровок: движок local | cloud.
+    #[serde(default = "default_llm_engine")]
+    pub llm_engine: String,
+    #[serde(default = "default_llm_cli")]
+    pub llm_cli: String,
+    #[serde(default)]
+    pub llm_model: String,
+    #[serde(default = "default_llm_threads")]
+    pub llm_threads: u32,
+    #[serde(default)]
+    pub llm_endpoint: String,
+    #[serde(default)]
+    pub llm_cloud_model: String,
+    #[serde(default)]
+    pub llm_key: String,
+    #[serde(default = "default_true")]
+    pub llm_auto: bool,
+    #[serde(default = "default_llm_max")]
+    pub llm_max_tokens: u32,
+    /// ИИ-действия (кнопки в карточке записи).
+    #[serde(default = "default_ai_actions")]
+    pub ai_actions: Vec<AiAction>,
+    /// Последняя ссылка/репозиторий для скачивания модели.
+    #[serde(default)]
+    pub llm_url: String,
 }
 
 fn default_custom_bg() -> u32 {
@@ -229,6 +314,22 @@ fn default_custom_bg() -> u32 {
 }
 fn default_custom_accent() -> u32 {
     0x4F8E_F7
+}
+
+fn default_llm_engine() -> String {
+    "local".into()
+}
+fn default_llm_cli() -> String {
+    crate::llm::default_cli()
+}
+fn default_llm_threads() -> u32 {
+    8
+}
+fn default_true() -> bool {
+    true
+}
+fn default_llm_max() -> u32 {
+    2048
 }
 
 fn default_blur() -> f32 {
@@ -262,6 +363,17 @@ impl Default for SettingsFile {
             wide: true,
             custom_bg: default_custom_bg(),
             custom_accent: default_custom_accent(),
+            llm_engine: default_llm_engine(),
+            llm_cli: default_llm_cli(),
+            llm_model: String::new(),
+            llm_threads: default_llm_threads(),
+            llm_endpoint: String::new(),
+            llm_cloud_model: String::new(),
+            llm_key: String::new(),
+            llm_auto: default_true(),
+            llm_max_tokens: default_llm_max(),
+            ai_actions: default_ai_actions(),
+            llm_url: String::new(),
         }
     }
 }

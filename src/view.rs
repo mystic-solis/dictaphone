@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, Cx, Drag, El, LineCap, Phase, ScrollSpec, Shape, TextStyle, Tx, canvas,
+    Color, Cursor, Cx, Drag, El, LineCap, Phase, ScrollSpec, Shape, TextEdit, TextStyle, Tx, canvas,
     canvas_with, col, el, row, spacer, text, text_input,
 };
 
@@ -1298,7 +1298,8 @@ fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
 
     // действия
     let id_retranscribe = id.clone();
-    let busy = s.jobs.contains_key(&id);
+    let ai_busy = s.jobs.get(&id).is_some_and(|j| j.stage.starts_with("ИИ"));
+    let busy = s.jobs.contains_key(&id) && !ai_busy;
     let stage = s.jobs.get(&id).map(|j| (j.stage.clone(), j.frac));
     let text_for_copy = tr.map(|t| t.text.clone()).unwrap_or_default();
     let id_delete = id.clone();
@@ -1339,30 +1340,215 @@ fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
     sheet_body = sheet_body.child(actions);
 
     if busy {
-        let (st, frac) = stage.unwrap_or(("распознаётся…".into(), None));
+        let (st, frac) = stage.clone().unwrap_or(("распознаётся…".into(), None));
         let pct = frac.map(|f| format!(" · {}%", (f * 100.0).round() as i32)).unwrap_or_default();
         sheet_body = sheet_body.child(text(format!("{st}{pct}")).font(T_LABEL).color(pal.accent));
     }
 
-    sheet_body = sheet_body.child(section(&format!("Текст · {lang_name}"), pal));
-    if has_text {
-        let body_text = tr.map(|t| t.text.clone()).unwrap_or_default();
-        sheet_body = sheet_body.child(
-            col()
-                .key("detail-text")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(text(body_text).font(T_BODY).color(pal.text).wrap().selectable(true)),
-        );
+    // вкладки карточки: оригинал + результаты ИИ-действий
+    let results = &item.ai_results;
+    let cur_tab = s.detail_tab.min(results.len());
+    let mut tabs = row().w_full().gap(6.0).center_y().flex_wrap();
+    tabs = tabs.child(chip("dt-orig", "Оригинал", cur_tab == 0, pal).on_press(
+        |s: &mut State, tx: &mut Tx| {
+            s.detail_tab = 0;
+            s.ai_editing = false;
+            s.tr_editing = false;
+            tx.instant();
+        },
+    ));
+    for (i, r) in results.iter().enumerate() {
+        let idx = i;
+        tabs = tabs.child(chip(format!("dt-{idx}"), &r.action, cur_tab == idx + 1, pal).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.detail_tab = idx + 1;
+                s.ai_editing = false;
+                s.tr_editing = false;
+                tx.instant();
+            },
+        ));
+    }
+    if ai_busy {
+        let st = stage.as_ref().map(|x| x.0.clone()).unwrap_or_default();
+        tabs = tabs.child(text(st).font(T_LABEL).color(pal.accent));
+    }
+    sheet_body = sheet_body.child(tabs);
+
+    // быстрые ИИ-действия (кнопки по одной на действие из настроек)
+    if has_text && !s.ai_actions.is_empty() {
+        let mut acts = row().w_full().gap(6.0).flex_wrap().center_y();
+        acts = acts.child(text("ИИ:".to_string()).font(T_LABEL).color(pal.muted));
+        for (i, a) in s.ai_actions.iter().enumerate() {
+            let id_act = id.clone();
+            acts = acts.child(btn(format!("ai-act-{i}"), &a.name, false, pal).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    s.start_ai_idx(&id_act, i);
+                    tx.instant();
+                },
+            ));
+        }
+        sheet_body = sheet_body.child(acts);
+    }
+
+    if cur_tab == 0 {
+        sheet_body = sheet_body.child(section(&format!("Текст · {lang_name}"), pal));
+        let id_tr_edit = id.clone();
+        let id_tr_save = id.clone();
+        if s.tr_editing {
+            sheet_body = sheet_body.child(
+                text_input(&s.tr_edit, type_::BODY)
+                    .key("tr-edit")
+                    .label("Оригинальный текст (ручное редактирование)")
+                    .color(pal.text)
+                    .h(230.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(10.0)
+                    .fill(pal.surface2)
+                    .border(1.0, pal.border)
+                    .on_edit(|s: &mut State| &mut s.tr_edit),
+            );
+            sheet_body = sheet_body.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        btn("tr-save", "Сохранить", true, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.save_tr_edit(&id_tr_save);
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        btn("tr-cancel", "Отмена", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.tr_editing = false;
+                            tx.instant();
+                        }),
+                    ),
+            );
+        } else if has_text {
+            let body_text = tr.map(|t| t.text.clone()).unwrap_or_default();
+            sheet_body = sheet_body.child(
+                col()
+                    .key("detail-text")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(text(body_text).font(T_BODY).color(pal.text).wrap().selectable(true)),
+            );
+            sheet_body = sheet_body.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        btn("tr-edit-btn", "Редактировать текст", false, pal).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.start_tr_edit(&id_tr_edit);
+                                tx.instant();
+                            },
+                        ),
+                    ),
+            );
+        } else {
+            sheet_body = sheet_body.child(
+                text("Текста ещё нет. Нажмите «Перетранскрибировать» — распознавание идёт на устройстве, без интернета.")
+                    .font(T_BODY)
+                    .color(pal.muted)
+                    .wrap(),
+            );
+        }
     } else {
-        sheet_body = sheet_body.child(
-            text("Текста ещё нет. Нажмите «Перетранскрибировать» — распознавание идёт на устройстве, без интернета.")
-                .font(T_BODY)
-                .color(pal.muted)
-                .wrap(),
-        );
+        let r_idx = cur_tab - 1;
+        let r = &results[r_idx];
+        sheet_body = sheet_body.child(section(
+            &format!("{} · {}", r.action, if r.model.trim().is_empty() { "ИИ" } else { &r.model }),
+            pal,
+        ));
+        let id_save = id.clone();
+        let id_edit = id.clone();
+        let id_regen = id.clone();
+        let id_del = id.clone();
+        if s.ai_editing {
+            sheet_body = sheet_body.child(
+                text_input(&s.ai_edit, type_::BODY)
+                    .key("ai-edit")
+                    .label("Markdown-итог (редактируется)")
+                    .color(pal.text)
+                    .h(230.0)
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(10.0)
+                    .fill(pal.surface2)
+                    .border(1.0, pal.border)
+                    .on_edit(|s: &mut State| &mut s.ai_edit),
+            );
+            sheet_body = sheet_body.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        btn("ai-save", "Сохранить", true, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.save_ai_edit(&id_save, r_idx);
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        btn("ai-cancel", "Отмена", false, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.ai_editing = false;
+                            tx.instant();
+                        }),
+                    ),
+            );
+        } else {
+            let md = r.text.clone();
+            let md_copy = md.clone();
+            sheet_body = sheet_body.child(
+                col()
+                    .key("detail-ai")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(md_view(&md, pal)),
+            );
+            sheet_body = sheet_body.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        btn("ai-edit-btn", "Редактировать", false, pal).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.start_ai_edit(&id_edit, r_idx);
+                                tx.instant();
+                            },
+                        ),
+                    )
+                    .child(
+                        btn("ai-regen", "Перегенерировать", false, pal).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.regenerate_ai(&id_regen, r_idx);
+                                tx.instant();
+                            },
+                        ),
+                    )
+                    .child(
+                        btn("ai-copy", "Копировать", false, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                            tx.copy(md_copy.clone());
+                            s.notify("Итог скопирован");
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        btn("ai-del", "Удалить результат", false, pal).on_press(
+                            move |s: &mut State, tx: &mut Tx| {
+                                s.delete_ai_result(&id_del, r_idx);
+                                tx.instant();
+                            },
+                        ),
+                    ),
+            );
+        }
     }
 
     // scrim + сама шторка
@@ -1429,6 +1615,31 @@ fn theme_card(id: &'static str, name: &str, active: bool, pal: Pal, own: Pal) ->
 fn settings_page(s: &State, pal: Pal) -> El {
     let mut body = col().w_full().gap(10.0);
 
+    // подвкладки настроек: Общие / ИИ
+    body = body.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .flex_wrap()
+            .child(
+                chip("st-common", "Общие", s.settings_tab == 0, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.set_settings_tab(0);
+                        tx.instant();
+                    },
+                ),
+            )
+            .child(
+                chip("st-ai", "ИИ", s.settings_tab == 1, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.set_settings_tab(1);
+                        tx.instant();
+                    },
+                ),
+            ),
+    );
+
+    if s.settings_tab == 0 {
     // раскладка (на десктопе): обычная или длинный режим
     #[cfg(not(target_os = "android"))]
     {
@@ -1819,6 +2030,46 @@ fn settings_page(s: &State, pal: Pal) -> El {
         )),
     );
 
+    // проект
+    body = body.child(section("Проект", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text(store::project_name(&s.project_root())).font(T_LABEL).color(pal.text))
+            .child(
+                text(s.project_root().display().to_string())
+                    .font(T_LABEL)
+                    .color(pal.muted)
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        btn("set-import", "Импорт файлов", false, pal)
+                            .child(icon_stroke(IC_IMPORT, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.pick_files(tx);
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        btn("set-scan", "Сканировать папку", false, pal)
+                            .child(icon_stroke(IC_SCAN, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.scan_project();
+                                s.notify("Сканирую папку проекта…");
+                                tx.instant();
+                            }),
+                    ),
+            ),
+    );
+
+    }
+
+    if s.settings_tab == 1 {
     // распознавание
     body = body.child(section("Распознавание", pal));
     body = body.child(
@@ -1902,42 +2153,342 @@ fn settings_page(s: &State, pal: Pal) -> El {
         );
     }
 
-    // проект
-    body = body.child(section("Проект", pal));
+    // ИИ-обработка расшифровок: локальная модель llama.cpp или облачный OpenAI-совместимый API
+    body = body.child(section("ИИ-обработка текста (LLM)", pal));
+    let llm = &s.llm;
     body = body.child(
         col()
             .w_full()
-            .gap(6.0)
-            .child(text(store::project_name(&s.project_root())).font(T_LABEL).color(pal.text))
-            .child(
-                text(s.project_root().display().to_string())
-                    .font(T_LABEL)
-                    .color(pal.muted)
-                    .truncate(),
-            )
+            .gap(8.0)
+            .child(text("Движок").font(T_LABEL).color(pal.text))
             .child(
                 row()
                     .gap(6.0)
                     .flex_wrap()
                     .child(
-                        btn("set-import", "Импорт файлов", false, pal)
-                            .child(icon_stroke(IC_IMPORT, pal.muted, 14.0))
+                        chip("llm-local", "Локальная модель (llama.cpp)", llm.engine == "local", pal)
                             .on_press(|s: &mut State, tx: &mut Tx| {
-                                s.pick_files(tx);
+                                s.set_llm_engine("local");
                                 tx.instant();
                             }),
                     )
                     .child(
-                        btn("set-scan", "Сканировать папку", false, pal)
-                            .child(icon_stroke(IC_SCAN, pal.muted, 14.0))
+                        chip("llm-cloud", "Облако / свой сервер (OpenAI API)", llm.engine == "cloud", pal)
                             .on_press(|s: &mut State, tx: &mut Tx| {
-                                s.scan_project();
-                                s.notify("Сканирую папку проекта…");
+                                s.set_llm_engine("cloud");
                                 tx.instant();
                             }),
                     ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .items_center()
+                    .child(text("Обрабатывать сразу после расшифровки:").font(T_LABEL).color(pal.muted))
+                    .child(
+                        chip("llm-auto-on", "Вкл", llm.auto, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.set_llm_auto(true);
+                            tx.instant();
+                        }),
+                    )
+                    .child(
+                        chip("llm-auto-off", "Выкл", !llm.auto, pal).on_press(|s: &mut State, tx: &mut Tx| {
+                            s.set_llm_auto(false);
+                            tx.instant();
+                        }),
+                    ),
             ),
     );
+    if llm.engine == "local" {
+        let mut sug = row().w_full().gap(6.0).flex_wrap();
+        for (label, reference) in [
+            ("Qwen3-0.6B · 400 МБ", "unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_K_M.gguf"),
+            ("Qwen2.5-0.5B · 400 МБ", "bartowski/Qwen2.5-0.5B-Instruct-GGUF:Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"),
+            ("Gemma-3-1B · 800 МБ", "unsloth/gemma-3-1b-it-GGUF:gemma-3-1b-it-Q4_K_M.gguf"),
+            ("Llama-3.2-1B · 800 МБ", "bartowski/Llama-3.2-1B-Instruct-GGUF:Llama-3.2-1B-Instruct-Q4_K_M.gguf"),
+        ] {
+            sug = sug.child(
+                chip(format!("llm-sug-{label}"), label, false, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.llm_url_edit = TextEdit::new(reference.to_string());
+                    tx.instant();
+                }),
+            );
+        }
+        let mut local = col()
+            .w_full()
+            .gap(6.0)
+            .child(text("Скачать модель с Hugging Face").font(T_LABEL).color(pal.text))
+            .child(sug)
+            .child(
+                text_input(&s.llm_url_edit, type_::BODY)
+                    .key("llm-url")
+                    .label("Ссылка на .gguf или owner/repo:file.gguf")
+                    .single_line()
+                    .placeholder("unsloth/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q4_K_M.gguf", pal.muted)
+                    .color(pal.text)
+                    .h(34.0)
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(8.0)
+                    .fill(pal.surface2)
+                    .border(1.0, pal.border)
+                    .on_edit(|s: &mut State| &mut s.llm_url_edit)
+                    .on_submit(|s: &mut State, tx: &mut Tx| {
+                        s.start_model_download();
+                        tx.instant();
+                    }),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        btn("llm-download", "Скачать модель", true, pal).on_press(
+                            |s: &mut State, tx: &mut Tx| {
+                                s.start_model_download();
+                                tx.instant();
+                            },
+                        ),
+                    )
+                    .child(
+                        btn("llm-pick-model", "Выбрать файл .gguf", false, pal).on_press(
+                            |s: &mut State, tx: &mut Tx| {
+                                s.pick_llm_model(tx);
+                                tx.instant();
+                            },
+                        ),
+                    ),
+            );
+        if let Some((name, frac)) = &s.llm_dl {
+            local = local.child(
+                text(format!(
+                    "Скачивание {name}: {}%",
+                    (frac * 100.0).round() as i32
+                ))
+                .font(T_LABEL)
+                .color(pal.accent),
+            );
+        }
+        local = local
+            .child(
+                text(if llm.local_model.trim().is_empty() {
+                    "Модель не выбрана".to_string()
+                } else {
+                    format!("Модель: {}", llm.local_model)
+                })
+                .font(T_LABEL)
+                .color(pal.muted)
+                .truncate(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .items_center()
+                    .child(
+                        btn("llm-pick-cli", "llama-cli", false, pal).on_press(
+                            |s: &mut State, tx: &mut Tx| {
+                                s.pick_llm_cli(tx);
+                                tx.instant();
+                            },
+                        ),
+                    )
+                    .child(
+                        text(llm.local_cli.clone())
+                            .font(T_LABEL)
+                            .color(pal.muted)
+                            .truncate()
+                            .grow(1.0),
+                    ),
+            )
+            .child(stepper(
+                "llm-threads",
+                "Потоки CPU",
+                format!("{}", llm.threads),
+                pal,
+                |s| s.set_llm_threads(s.llm.threads.saturating_sub(1)),
+                |s| s.set_llm_threads(s.llm.threads + 1),
+            ))
+            .child(
+                text(
+                    "Любая GGUF-модель (до 1 млрд параметров — быстро на CPU; Qwen3-0.6B лучше \
+                     всего понимает русский). Скачанная модель сохраняется в папке данных \
+                     приложения. На Windows инференс идёт через llama-server рядом с llama-cli; \
+                     на Android локальный запуск GGUF пока недоступен — используйте облачный API.",
+                )
+                .font(T_LABEL)
+                .color(pal.muted)
+                .wrap(),
+            );
+        body = body.child(local);
+    } else {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text_input(&s.llm_ep_edit, type_::BODY)
+                        .key("llm-ep")
+                        .label("Базовый URL API (…/v1)")
+                        .single_line()
+                        .placeholder("https://api.openai.com/v1", pal.muted)
+                        .color(pal.text)
+                        .h(34.0)
+                        .px(8.0)
+                        .py(5.0)
+                        .radius(8.0)
+                        .fill(pal.surface2)
+                        .border(1.0, pal.border)
+                        .on_edit(|s: &mut State| &mut s.llm_ep_edit)
+                        .on_submit(|s: &mut State, tx: &mut Tx| {
+                            s.commit_llm_edits();
+                            tx.instant();
+                        }),
+                )
+                .child(
+                    text_input(&s.llm_model_edit, type_::BODY)
+                        .key("llm-model")
+                        .label("Модель (например gpt-4o-mini)")
+                        .single_line()
+                        .placeholder("gpt-4o-mini", pal.muted)
+                        .color(pal.text)
+                        .h(34.0)
+                        .px(8.0)
+                        .py(5.0)
+                        .radius(8.0)
+                        .fill(pal.surface2)
+                        .border(1.0, pal.border)
+                        .on_edit(|s: &mut State| &mut s.llm_model_edit)
+                        .on_submit(|s: &mut State, tx: &mut Tx| {
+                            s.commit_llm_edits();
+                            tx.instant();
+                        }),
+                )
+                .child(
+                    text_input(&s.llm_key_edit, type_::BODY)
+                        .key("llm-key")
+                        .label("API-ключ (можно пусто для локального сервера)")
+                        .single_line()
+                        .placeholder("sk-…", pal.muted)
+                        .color(pal.text)
+                        .h(34.0)
+                        .px(8.0)
+                        .py(5.0)
+                        .radius(8.0)
+                        .fill(pal.surface2)
+                        .border(1.0, pal.border)
+                        .on_edit(|s: &mut State| &mut s.llm_key_edit)
+                        .on_submit(|s: &mut State, tx: &mut Tx| {
+                            s.commit_llm_edits();
+                            tx.instant();
+                        }),
+                )
+                .child(
+                    text("Совместимо с OpenAI, OpenRouter, Groq, Ollama, LM Studio, llama-server. \
+                           Ключ хранится в settings.json на этом устройстве.")
+                        .font(T_LABEL)
+                        .color(pal.muted)
+                        .wrap(),
+                ),
+        );
+    }
+
+    // ИИ-действия (промпты-заготовки для карточки записи)
+    body = body.child(section("ИИ-действия (промпты)", pal));
+    body = body.child(
+        text("Название — кнопка быстрого действия в карточке записи, промпт — что модель должна \
+              сделать с расшифровкой. Результат сохраняется отдельным текстом (Markdown), оригинал \
+              не меняется.")
+            .font(T_LABEL)
+            .color(pal.muted)
+            .wrap(),
+    );
+    for i in 0..s.ai_actions.len() {
+        let Some((ne, pe)) = s.act_edits.get(i) else {
+            continue;
+        };
+        body = body.child(
+            col()
+                .key(format!("act-card-{i}"))
+                .w_full()
+                .gap(5.0)
+                .px(10.0)
+                .py(8.0)
+                .radius(12.0)
+                .fill(pal.surface)
+                .border(1.0, pal.border)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            text_input(ne, type_::BODY)
+                                .key(format!("act-name-{i}"))
+                                .label("Название действия")
+                                .single_line()
+                                .color(pal.text)
+                                .h(32.0)
+                                .px(8.0)
+                                .py(5.0)
+                                .radius(8.0)
+                                .fill(pal.surface2)
+                                .border(1.0, pal.border)
+                                .grow(1.0)
+                                .on_edit(move |s: &mut State| &mut s.act_edits[i].0),
+                        )
+                        .child(
+                            btn(format!("act-del-{i}"), "Удалить", false, pal)
+                                .child(icon_stroke(IC_TRASH, pal.danger, 14.0))
+                                .on_press(move |s: &mut State, tx: &mut Tx| {
+                                    s.delete_action(i);
+                                    tx.instant();
+                                }),
+                        ),
+                )
+                .child(
+                    text_input(pe, type_::BODY)
+                        .key(format!("act-prompt-{i}"))
+                        .label("Промпт")
+                        .color(pal.text)
+                        .h(86.0)
+                        .px(8.0)
+                        .py(6.0)
+                        .radius(8.0)
+                        .fill(pal.surface2)
+                        .border(1.0, pal.border)
+                        .on_edit(move |s: &mut State| &mut s.act_edits[i].1),
+                ),
+        );
+    }
+    body = body.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .flex_wrap()
+            .child(
+                btn("act-add", "Добавить действие", true, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.add_action();
+                        tx.instant();
+                    },
+                ),
+            )
+            .child(
+                btn("act-reset", "Сбросить к стандартным", false, pal).on_press(
+                    |s: &mut State, tx: &mut Tx| {
+                        s.reset_actions();
+                        tx.instant();
+                    },
+                ),
+            ),
+    );
+
+    }
 
     col()
         .key("page-settings")
@@ -2058,24 +2609,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(detail_sheet(s, item, pal));
         }
     }
-    // тост
-    if let Some((msg, _)) = &s.toast {
+    // тост (если есть open_id — нажатие открывает карточку записи)
+    if let Some(t) = &s.toast {
+        let mut card = el()
+            .px(14.0)
+            .py(8.0)
+            .radius(999.0)
+            .border(1.0, if t.open_id.is_some() { pal.accent.alpha(0.55) } else { pal.border })
+            .child(text(t.text.clone()).font(T_LABEL).color(pal.text));
+        if let Some(id) = t.open_id.clone() {
+            card = card
+                .role("button")
+                .label(format!("{} — открыть запись", t.text))
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.toast = None;
+                    s.open_detail(&id);
+                    tx.instant();
+                });
+        }
         root = root.child(
             row()
                 .key("toast-layer")
                 .pin(Some(0.0), None, Some(74.0), Some(0.0))
                 .items_center()
                 .justify_center()
-                .child(frost(
-                    el()
-                        .px(14.0)
-                        .py(8.0)
-                        .radius(999.0)
-                        .border(1.0, pal.border)
-                        .child(text(msg.clone()).font(T_LABEL).color(pal.text)),
-                    s.blur,
-                    pal.surface2.alpha(0.85),
-                )),
+                .child(frost(card, s.blur, pal.surface2.alpha(0.85))),
         );
     }
     // оверлей drag&drop
@@ -2114,4 +2674,121 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.drop_hover = over;
     })
     .accepts_drag(|_s: &State, files: &[PathBuf]| files.iter().any(|p| audio::is_audio_path(p)))
+}
+
+// ---------------------------------------------------------------------------
+// Мини-рендер Markdown (для ИИ-итога в карточке записи)
+// ---------------------------------------------------------------------------
+
+fn md_inline(s: &str) -> String {
+    s.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace("~~", "")
+}
+
+const IC_CHECK: &str = "M5 12.5l4.5 4.5L19 7";
+
+/// Отрисовать Markdown в элементы интерфейса: заголовки, списки, чекбоксы, код, абзацы.
+pub fn md_view(md: &str, pal: Pal) -> El {
+    let mut c = col().w_full().gap(5.0);
+    let mut in_code = false;
+    for raw in md.lines() {
+        let line = raw.trim_end();
+        let t = line.trim_start();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            c = c.child(
+                el()
+                    .w_full()
+                    .px(8.0)
+                    .py(4.0)
+                    .radius(6.0)
+                    .fill(pal.surface2)
+                    .child(text(line.to_string()).font(T_MONO).color(pal.text).wrap()),
+            );
+            continue;
+        }
+        if t.is_empty() {
+            c = c.child(el().h(4.0));
+            continue;
+        }
+        if let Some(h) = t.strip_prefix("### ") {
+            c = c.child(text(md_inline(h)).font(T_H2).color(pal.text).wrap());
+        } else if let Some(h) = t.strip_prefix("## ") {
+            c = c.child(text(md_inline(h)).font(T_H1).color(pal.text).wrap());
+        } else if let Some(h) = t.strip_prefix("# ") {
+            c = c.child(text(md_inline(h)).font(T_H1).color(pal.text).wrap());
+        } else if let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
+            c = c.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        el()
+                            .size(16.0, 16.0)
+                            .radius(4.0)
+                            .border(1.5, pal.muted)
+                            .fill(Color::TRANSPARENT),
+                    )
+                    .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0)),
+            );
+        } else if let Some(rest) = t
+            .strip_prefix("- [x] ")
+            .or_else(|| t.strip_prefix("- [X] "))
+            .or_else(|| t.strip_prefix("* [x] "))
+        {
+            c = c.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        el()
+                            .size(16.0, 16.0)
+                            .radius(4.0)
+                            .fill(pal.accent)
+                            .center()
+                            .child(icon_stroke(IC_CHECK, Color::WHITE, 12.0)),
+                    )
+                    .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0)),
+            );
+        } else if let Some(rest) = t
+            .strip_prefix("- ")
+            .or_else(|| t.strip_prefix("* "))
+            .or_else(|| t.strip_prefix("• "))
+        {
+            c = c.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(
+                        el()
+                            .w(16.0)
+                            .h(22.0)
+                            .center()
+                            .child(disc(pal.accent, 6.0)),
+                    )
+                    .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0)),
+            );
+        } else if t.starts_with("---") || t.starts_with("***") {
+            c = c.child(el().w_full().h(1.0).fill(pal.border));
+        } else if t.starts_with('>') {
+            let q = t.trim_start_matches('>').trim();
+            c = c.child(
+                row()
+                    .w_full()
+                    .child(el().w(2.0).h(18.0).radius(1.0).fill(pal.accent))
+                    .child(text(md_inline(q)).font(T_BODY).color(pal.muted).wrap().grow(1.0)),
+            );
+        } else {
+            c = c.child(text(md_inline(t)).font(T_BODY).color(pal.text).wrap());
+        }
+    }
+    c
 }

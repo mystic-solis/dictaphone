@@ -5,6 +5,7 @@
 pub mod app;
 pub mod asr;
 pub mod audio;
+pub mod llm;
 pub mod store;
 pub mod view;
 pub mod vis;

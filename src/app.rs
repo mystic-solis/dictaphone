@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use rune::{AppSpec, Pixels, TextEdit, Tx, Waker};
 
 use crate::asr;
+use crate::llm;
 use crate::audio::{self, Player, Recorder};
 use crate::store::{self, Item, SAMPLE_RATE, Transcript};
 use crate::view;
@@ -76,6 +77,31 @@ pub enum Msg {
     },
     /// Живое распознавание не запустилось.
     LiveFailed(String),
+    /// ИИ-действие над записью готово (Markdown).
+    AiDone {
+        id: String,
+        action: String,
+        prompt: String,
+        md: String,
+        model: String,
+    },
+    /// Ошибка ИИ-обработки.
+    AiFailed {
+        id: String,
+        error: String,
+    },
+    /// Прогресс скачивания модели.
+    ModelProgress {
+        name: String,
+        frac: Option<f32>,
+        mb: f32,
+    },
+    /// Модель скачана.
+    ModelDone {
+        path: String,
+    },
+    /// Не удалось скачать модель.
+    ModelFailed(String),
     /// Разовое уведомление (тост).
     Notice(String),
 }
@@ -150,6 +176,13 @@ pub struct RecordUi {
     last_level: f32,
 }
 
+/// Всплывающее уведомление; `open_id` — запись, которую откроет нажатие на тост.
+pub struct Toast {
+    pub text: String,
+    pub at: Instant,
+    pub open_id: Option<String>,
+}
+
 /// Текст живой транскрипции идущей записи.
 pub struct LiveText {
     pub text: String,
@@ -183,8 +216,8 @@ pub struct State {
     /// Последняя ошибка по id записи.
     pub errors: HashMap<String, String>,
     pub inbox: Inbox,
-    /// Тост (текст, момент появления).
-    pub toast: Option<(String, Instant)>,
+    /// Тост (текст, момент появления, опционально запись для открытия по нажатию).
+    pub toast: Option<Toast>,
     /// Идёт перетаскивание файла над окном.
     pub drop_hover: bool,
     /// Сколько импортов в работе.
@@ -224,6 +257,27 @@ pub struct State {
     pub endpoint: String,
     /// Поле ввода адреса эндпоинта в настройках.
     pub endpoint_edit: TextEdit,
+    /// Настройки ИИ-обработки расшифровок.
+    pub llm: llm::LlmConfig,
+    pub llm_ep_edit: TextEdit,
+    pub llm_model_edit: TextEdit,
+    pub llm_key_edit: TextEdit,
+    /// Вкладка карточки записи: 0 — оригинал, 1.. — результаты ИИ-действий.
+    pub detail_tab: usize,
+    /// Редактирование результата ИИ-действия.
+    pub ai_editing: bool,
+    pub ai_edit: TextEdit,
+    /// Редактирование оригинальной расшифровки вручную.
+    pub tr_editing: bool,
+    pub tr_edit: TextEdit,
+    /// Подвкладка настроек: 0 — общие, 1 — ИИ (ASR, LLM, действия).
+    pub settings_tab: u8,
+    /// ИИ-действия (копия из settings.json) и поля их редактирования.
+    pub ai_actions: Vec<store::AiAction>,
+    pub act_edits: Vec<(TextEdit, TextEdit)>,
+    /// Ссылка на модель для скачивания и текущая загрузка (имя, доля).
+    pub llm_url_edit: TextEdit,
+    pub llm_dl: Option<(String, f32)>,
     /// Движок визуализации и его текстура-пиксели.
     pub vis: vis::Vis,
     pub pixels: Pixels,
@@ -289,6 +343,34 @@ impl Default for State {
             endpoint_mode: cfg.endpoint_mode.clone(),
             endpoint: cfg.endpoint.clone(),
             endpoint_edit: TextEdit::new(cfg.endpoint.clone()),
+            llm: llm::LlmConfig {
+                engine: cfg.llm_engine.clone(),
+                local_cli: cfg.llm_cli.clone(),
+                local_model: cfg.llm_model.clone(),
+                threads: cfg.llm_threads,
+                cloud_endpoint: cfg.llm_endpoint.clone(),
+                cloud_model: cfg.llm_cloud_model.clone(),
+                cloud_key: cfg.llm_key.clone(),
+                auto: cfg.llm_auto,
+                max_tokens: cfg.llm_max_tokens,
+            },
+            llm_ep_edit: TextEdit::new(cfg.llm_endpoint.clone()),
+            llm_model_edit: TextEdit::new(cfg.llm_cloud_model.clone()),
+            llm_key_edit: TextEdit::new(cfg.llm_key.clone()),
+            detail_tab: 0,
+            ai_editing: false,
+            ai_edit: TextEdit::new(""),
+            tr_editing: false,
+            tr_edit: TextEdit::new(""),
+            settings_tab: 0,
+            ai_actions: cfg.ai_actions.clone(),
+            act_edits: cfg
+                .ai_actions
+                .iter()
+                .map(|a| (TextEdit::new(a.name.clone()), TextEdit::new(a.prompt.clone())))
+                .collect(),
+            llm_url_edit: TextEdit::new(cfg.llm_url.clone()),
+            llm_dl: None,
             lang: cfg.lang.clone(),
             vis: vis::Vis::new(),
             pixels: Pixels::new(),
@@ -561,6 +643,17 @@ impl State {
             dots: self.dot_sphere,
             blur: self.blur,
             wide: self.wide,
+            llm_engine: self.llm.engine.clone(),
+            llm_cli: self.llm.local_cli.clone(),
+            llm_model: self.llm.local_model.clone(),
+            llm_threads: self.llm.threads,
+            llm_endpoint: self.llm.cloud_endpoint.clone(),
+            llm_cloud_model: self.llm.cloud_model.clone(),
+            llm_key: self.llm.cloud_key.clone(),
+            llm_auto: self.llm.auto,
+            llm_max_tokens: self.llm.max_tokens,
+            ai_actions: self.ai_actions.clone(),
+            llm_url: self.llm_url_edit.text.trim().to_string(),
         };
         if let Err(e) = store::save_settings(&cfg) {
             self.notify(e);
@@ -572,13 +665,18 @@ impl State {
         if self.tab != tab {
             self.flush_title();
             if self.tab == 2 {
-                // уходим с вкладки настроек — применяем введённый адрес эндпоинта
+                // уходим с вкладки настроек — применяем введённые поля
                 let ep = self.endpoint_edit.text.clone();
                 self.set_endpoint(&ep);
+                self.commit_llm_edits();
+                self.commit_act_edits();
             }
             self.tab = tab;
             if tab == 2 {
                 self.endpoint_edit = TextEdit::new(self.endpoint.clone());
+                self.llm_ep_edit = TextEdit::new(self.llm.cloud_endpoint.clone());
+                self.llm_model_edit = TextEdit::new(self.llm.cloud_model.clone());
+                self.llm_key_edit = TextEdit::new(self.llm.cloud_key.clone());
             }
         }
     }
@@ -638,6 +736,9 @@ impl State {
             self.selected = Some(id.to_string());
             self.sync_title_edit();
         }
+        self.detail_tab = 0;
+        self.ai_editing = false;
+        self.tr_editing = false;
         self.ensure_player(id);
     }
 
@@ -647,6 +748,8 @@ impl State {
         self.player = None;
         self.play_progress = 0.0;
         self.selected = None;
+        self.ai_editing = false;
+        self.tr_editing = false;
         self.sync_title_edit();
     }
 
@@ -842,7 +945,20 @@ impl State {
     }
 
     pub fn notify(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.toast = Some(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            open_id: None,
+        });
+    }
+
+    /// Уведомление, нажатие на которое открывает карточку записи.
+    pub fn notify_open(&mut self, text: impl Into<String>, id: &str) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            open_id: Some(id.to_string()),
+        });
     }
 
     // -- запись ------------------------------------------------------------
@@ -868,6 +984,8 @@ impl State {
                     Err(e) => self.notify(e),
                 }
                 self.selected = None;
+                self.toast = None;
+                self.notify("Запись запущена");
                 self.recording = Some(RecordUi {
                     id,
                     recorder,
@@ -886,6 +1004,7 @@ impl State {
             return;
         };
         self.saving = true;
+        self.notify("Сохранение записи…");
         // Закрываем поток живой транскрипции: он доработает остаток и пришлёт LiveFinal.
         self.live_rec = None;
         self.live = None;
@@ -906,6 +1025,7 @@ impl State {
                         source: "mic".to_string(),
                         transcripts: Vec::new(),
                         origin: String::new(),
+                        ai_results: Vec::new(),
                     };
                     let saved = store::write_wav(&store::audio_path_in(&root, &id), &samples)
                         .and_then(|_| store::save_item_in(&root, &item));
@@ -1093,6 +1213,376 @@ impl State {
         });
     }
 
+    // -- ИИ-обработка ---------------------------------------------------------
+
+    /// Применить введённые в настройках поля облачного API и ссылку на модель.
+    pub fn commit_llm_edits(&mut self) {
+        let mut changed = false;
+        let ep = self.llm_ep_edit.text.trim().to_string();
+        if ep != self.llm.cloud_endpoint {
+            self.llm.cloud_endpoint = ep;
+            changed = true;
+        }
+        let m = self.llm_model_edit.text.trim().to_string();
+        if m != self.llm.cloud_model {
+            self.llm.cloud_model = m;
+            changed = true;
+        }
+        let k = self.llm_key_edit.text.trim().to_string();
+        if k != self.llm.cloud_key {
+            self.llm.cloud_key = k;
+            changed = true;
+        }
+        if changed {
+            self.persist_settings();
+        }
+    }
+
+    pub fn set_llm_engine(&mut self, engine: &str) {
+        self.llm.engine = engine.to_string();
+        self.persist_settings();
+    }
+
+    pub fn set_llm_auto(&mut self, on: bool) {
+        self.llm.auto = on;
+        self.persist_settings();
+    }
+
+    pub fn set_llm_threads(&mut self, n: u32) {
+        self.llm.threads = n.max(1);
+        self.persist_settings();
+    }
+
+    /// Переключить подвкладку настроек (0 — общие, 1 — ИИ).
+    pub fn set_settings_tab(&mut self, tab: u8) {
+        if self.settings_tab == tab {
+            return;
+        }
+        if self.settings_tab == 1 {
+            self.commit_llm_edits();
+            self.commit_act_edits();
+        }
+        self.settings_tab = tab;
+        if tab == 1 {
+            self.sync_act_edits();
+        }
+    }
+
+    /// Синхронизировать поля редактирования ИИ-действий из `ai_actions`.
+    pub fn sync_act_edits(&mut self) {
+        self.act_edits = self
+            .ai_actions
+            .iter()
+            .map(|a| (TextEdit::new(a.name.clone()), TextEdit::new(a.prompt.clone())))
+            .collect();
+    }
+
+    /// Применить отредактированные названия/промпты действий.
+    pub fn commit_act_edits(&mut self) {
+        let mut changed = false;
+        for (i, (ne, pe)) in self.act_edits.iter().enumerate() {
+            if let Some(a) = self.ai_actions.get_mut(i) {
+                let n = ne.text.trim().to_string();
+                let p = pe.text.trim().to_string();
+                if !n.is_empty() && a.name != n {
+                    a.name = n;
+                    changed = true;
+                }
+                if !p.is_empty() && a.prompt != p {
+                    a.prompt = p;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.persist_settings();
+        }
+    }
+
+    pub fn add_action(&mut self) {
+        self.commit_act_edits();
+        self.ai_actions.push(store::AiAction {
+            name: format!("Действие {}", self.ai_actions.len() + 1),
+            prompt: "Опиши, что должна сделать модель с текстом записи.".into(),
+        });
+        self.sync_act_edits();
+        self.persist_settings();
+    }
+
+    pub fn delete_action(&mut self, idx: usize) {
+        self.commit_act_edits();
+        if idx < self.ai_actions.len() {
+            self.ai_actions.remove(idx);
+            self.sync_act_edits();
+            self.persist_settings();
+        }
+    }
+
+    pub fn reset_actions(&mut self) {
+        self.ai_actions = store::default_ai_actions();
+        self.sync_act_edits();
+        self.persist_settings();
+    }
+
+    /// Выбрать файл локальной модели (.gguf).
+    pub fn pick_llm_model(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "Модель GGUF".into(),
+            ..Default::default()
+        }
+        .filter("GGUF", &["gguf"]);
+        tx.open_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(path)) => {
+                s.llm.local_model = path.display().to_string();
+                s.persist_settings();
+                s.notify("Модель выбрана");
+                tx.instant();
+            }
+            Ok(None) => {}
+            Err(e) => s.notify(format!("Диалог недоступен: {e}")),
+        });
+    }
+
+    /// Выбрать исполняемый файл llama-cli.
+    pub fn pick_llm_cli(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "llama-cli".into(),
+            ..Default::default()
+        };
+        tx.open_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(path)) => {
+                s.llm.local_cli = path.display().to_string();
+                s.persist_settings();
+                s.notify("llama-cli выбран");
+                tx.instant();
+            }
+            Ok(None) => {}
+            Err(e) => s.notify(format!("Диалог недоступен: {e}")),
+        });
+    }
+
+    /// Скачать GGUF-модель по ссылке/референсу в фоне (в папку данных приложения).
+    pub fn start_model_download(&mut self) {
+        if self.llm_dl.is_some() {
+            self.notify("Загрузка уже идёт");
+            return;
+        }
+        let input = self.llm_url_edit.text.trim().to_string();
+        let Some((_, name)) = llm::resolve_model_ref(&input) else {
+            self.notify("Укажите ссылку …/file.gguf или owner/repo:file.gguf");
+            return;
+        };
+        self.persist_settings();
+        self.llm_dl = Some((name.clone(), 0.0));
+        let dir = store::data_dir().join("models");
+        let inbox = self.inbox.clone();
+        let res = std::thread::Builder::new()
+            .name("dictaphone-dl".into())
+            .spawn(move || {
+                let inbox2 = inbox.clone();
+                let name2 = name.clone();
+                let res = llm::download_model(&input, &dir, move |done, total| {
+                    let frac = total.filter(|t| *t > 0).map(|t| done as f32 / t as f32);
+                    let _ = inbox2.push(Msg::ModelProgress {
+                        name: name2.clone(),
+                        frac,
+                        mb: done as f32 / (1024.0 * 1024.0),
+                    });
+                });
+                match res {
+                    Ok(path) => {
+                        let _ = inbox.push(Msg::ModelDone {
+                            path: path.display().to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = inbox.push(Msg::ModelFailed(e));
+                    }
+                }
+            });
+        if res.is_err() {
+            self.llm_dl = None;
+            self.notify("Не удалось запустить загрузку");
+        }
+    }
+
+    /// Запустить ИИ-действие №`idx` над расшифровкой записи в фоне.
+    pub fn start_ai_idx(&mut self, id: &str, idx: usize) {
+        self.commit_act_edits();
+        let Some(action) = self.ai_actions.get(idx).cloned() else {
+            self.notify("Нет такого ИИ-действия");
+            return;
+        };
+        self.run_ai(id, &action.name, &action.prompt);
+    }
+
+    /// Перегенерировать результат (по сохранённому в нём промпту/действию).
+    pub fn regenerate_ai(&mut self, id: &str, result_idx: usize) {
+        let Some(item) = self.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let Some(r) = item.ai_results.get(result_idx) else {
+            return;
+        };
+        let name = r.action.clone();
+        let prompt = if r.prompt.trim().is_empty() {
+            self.ai_actions
+                .iter()
+                .find(|a| a.name == r.action)
+                .map(|a| a.prompt.clone())
+                .unwrap_or_else(|| a_default_prompt())
+        } else {
+            r.prompt.clone()
+        };
+        self.run_ai(id, &name, &prompt);
+    }
+
+    fn run_ai(&mut self, id: &str, action_name: &str, prompt: &str) {
+        let Some(item) = self.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let Some(tr) = item.transcript() else {
+            self.notify("Нет расшифровки для обработки");
+            return;
+        };
+        let text = tr.text.clone();
+        if text.trim().is_empty() {
+            self.notify("Расшифровка пустая");
+            return;
+        }
+        let cfg = self.llm.clone();
+        if cfg.engine == "cloud" {
+            if cfg.cloud_endpoint.trim().is_empty() || cfg.cloud_model.trim().is_empty() {
+                self.notify("ИИ: укажите адрес и модель облачного API в настройках");
+                return;
+            }
+        } else if cfg.local_model.trim().is_empty()
+            || !std::path::Path::new(cfg.local_model.trim()).is_file()
+        {
+            self.notify("ИИ: выберите GGUF-модель в настройках");
+            return;
+        }
+        if self.jobs.contains_key(id) {
+            self.notify("Дождитесь завершения текущей обработки");
+            return;
+        }
+        let model_name = if cfg.engine == "cloud" {
+            cfg.cloud_model.trim().to_string()
+        } else {
+            std::path::Path::new(cfg.local_model.trim())
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.jobs.insert(
+            id.to_string(),
+            Job {
+                stage: format!("ИИ: {action_name}…"),
+                frac: None,
+                cancel,
+            },
+        );
+        let inbox = self.inbox.clone();
+        let id_owned = id.to_string();
+        let action_owned = action_name.to_string();
+        let prompt_owned = prompt.to_string();
+        let res = std::thread::Builder::new()
+            .name("dictaphone-ai".into())
+            .spawn(move || match crate::llm::process(&text, &prompt_owned, &cfg) {
+                Ok(md) => inbox.push(Msg::AiDone {
+                    id: id_owned,
+                    action: action_owned,
+                    prompt: prompt_owned,
+                    md,
+                    model: model_name,
+                }),
+                Err(e) => inbox.push(Msg::AiFailed {
+                    id: id_owned,
+                    error: e,
+                }),
+            });
+        if res.is_err() {
+            self.jobs.remove(id);
+            self.notify("Не удалось запустить ИИ-обработку");
+        }
+    }
+
+    /// Открыть результат ИИ для редактирования.
+    pub fn start_ai_edit(&mut self, id: &str, result_idx: usize) {
+        let md = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .and_then(|i| i.ai_results.get(result_idx))
+            .map(|r| r.text.clone())
+            .unwrap_or_default();
+        self.ai_edit = TextEdit::new(md);
+        self.ai_editing = true;
+    }
+
+    /// Сохранить отредактированный результат ИИ (оригинал не меняется).
+    pub fn save_ai_edit(&mut self, id: &str, result_idx: usize) {
+        let md = self.ai_edit.text.clone();
+        let root = self.project_root();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+            && let Some(r) = item.ai_results.get_mut(result_idx)
+        {
+            r.text = md;
+            if let Err(e) = store::save_item_in(&root, item) {
+                self.notify(e);
+            }
+        }
+        self.ai_editing = false;
+        self.notify("Итог сохранён");
+    }
+
+    /// Удалить результат ИИ-действия.
+    pub fn delete_ai_result(&mut self, id: &str, result_idx: usize) {
+        let root = self.project_root();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+            && result_idx < item.ai_results.len()
+        {
+            item.ai_results.remove(result_idx);
+            if let Err(e) = store::save_item_in(&root, item) {
+                self.notify(e);
+            }
+        }
+        self.detail_tab = 0;
+        self.ai_editing = false;
+        self.notify("Результат удалён");
+    }
+
+    /// Начать ручное редактирование оригинальной расшифровки.
+    pub fn start_tr_edit(&mut self, id: &str) {
+        let text = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .and_then(|i| i.transcript())
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        self.tr_edit = TextEdit::new(text);
+        self.tr_editing = true;
+    }
+
+    /// Сохранить отредактированную вручную расшифровку (оригинал правится руками).
+    pub fn save_tr_edit(&mut self, id: &str) {
+        let text = self.tr_edit.text.clone();
+        let root = self.project_root();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+            && let Some(tr) = item.transcripts.last_mut()
+        {
+            tr.text = text;
+            tr.words.clear();
+            if let Err(e) = store::save_item_in(&root, item) {
+                self.notify(e);
+            }
+        }
+        self.tr_editing = false;
+        self.notify("Текст сохранён");
+    }
+
     pub fn pick_files(&mut self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
             title: "Импорт аудио".into(),
@@ -1276,11 +1766,88 @@ impl State {
                         self.pending_transcript = Some((pid, tr));
                     }
                 }
+                let title = item.title.clone();
+                let from_mic = matches!(from, AddedFrom::Mic);
                 self.items.insert(0, item);
-                if self.selected.is_none() {
-                    self.selected = Some(id);
-                    self.sync_title_edit();
+                if from_mic {
+                    self.notify_open(format!("Запись сохранена: {title}"), &id);
+                } else {
+                    self.notify_open(format!("Добавлена запись: {title}"), &id);
                 }
+                true
+            }
+            Msg::AiDone {
+                id,
+                action,
+                prompt,
+                md,
+                model,
+            } => {
+                self.jobs.remove(&id);
+                self.errors.remove(&id);
+                let root = self.project_root();
+                let mut idx = None;
+                if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+                    if let Some(pos) = item.ai_results.iter().position(|r| r.action == action) {
+                        let r = &mut item.ai_results[pos];
+                        r.text = md.clone();
+                        r.prompt = prompt;
+                        r.model = model;
+                        r.created_at = store::now_unix();
+                        idx = Some(pos);
+                    } else {
+                        item.ai_results.push(store::AiResult {
+                            action,
+                            prompt,
+                            text: md.clone(),
+                            model,
+                            created_at: store::now_unix(),
+                        });
+                        idx = item.ai_results.len().checked_sub(1);
+                    }
+                    if let Err(e) = store::save_item_in(&root, item) {
+                        self.notify(e);
+                    }
+                }
+                if self.selected.as_deref() == Some(id.as_str()) {
+                    if let Some(i) = idx {
+                        self.detail_tab = i + 1;
+                    }
+                    if self.ai_editing {
+                        self.ai_edit = TextEdit::new(md);
+                    }
+                }
+                self.notify("ИИ-действие выполнено");
+                true
+            }
+            Msg::AiFailed { id, error } => {
+                self.jobs.remove(&id);
+                self.errors.insert(id, error.clone());
+                self.notify(format!("ИИ: {error}"));
+                true
+            }
+            Msg::ModelProgress { name, frac, mb } => {
+                if let Some(dl) = &mut self.llm_dl {
+                    dl.0 = name;
+                    dl.1 = frac.unwrap_or(0.0);
+                }
+                let _ = mb;
+                true
+            }
+            Msg::ModelDone { path } => {
+                self.llm_dl = None;
+                self.llm.local_model = path.clone();
+                self.persist_settings();
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or(path);
+                self.notify(format!("Модель скачана: {name}"));
+                true
+            }
+            Msg::ModelFailed(e) => {
+                self.llm_dl = None;
+                self.notify(format!("Загрузка модели: {e}"));
                 true
             }
             Msg::Progress { id, stage, frac } => {
@@ -1301,6 +1868,9 @@ impl State {
                     }
                 }
                 self.notify("Транскрипция готова");
+                if self.llm.auto && !self.ai_actions.is_empty() {
+                    self.start_ai_idx(&id, 0);
+                }
                 true
             }
             Msg::Cancelled { id } => {
@@ -1363,7 +1933,11 @@ impl State {
             Msg::LiveFinal { id, transcript } => {
                 self.live = None;
                 if let Some(tr) = transcript {
+                    let has_text = !tr.text.trim().is_empty();
                     self.attach_transcript(&id, tr);
+                    if self.llm.auto && has_text && !self.ai_actions.is_empty() {
+                        self.start_ai_idx(&id, 0);
+                    }
                 }
                 true
             }
@@ -1409,11 +1983,12 @@ impl State {
             self.query = self.search.text.trim().to_string();
             changed = true;
         }
-        if let Some((_, at)) = &self.toast
-            && at.elapsed() > Duration::from_millis(2600)
-        {
-            self.toast = None;
-            changed = true;
+        if let Some(t) = &self.toast {
+            let life = if t.open_id.is_some() { 5000 } else { 2600 };
+            if t.at.elapsed() > Duration::from_millis(life) {
+                self.toast = None;
+                changed = true;
+            }
         }
         // Переименование: название из поля сохраняется в запись (и на диск).
         let before = self.selected_item().map(|i| i.title.clone());
@@ -1447,6 +2022,7 @@ fn import_one(path: &PathBuf, root: &std::path::Path, origin: String) -> Result<
         source: "import".to_string(),
         transcripts: Vec::new(),
         origin,
+        ai_results: Vec::new(),
     };
     store::write_wav(&store::audio_path_in(root, &id), &samples)?;
     store::save_item_in(root, &item)?;
@@ -1480,6 +2056,7 @@ fn import_one_bytes(
         source: "import".to_string(),
         transcripts: Vec::new(),
         origin: String::new(),
+        ai_results: Vec::new(),
     };
     store::write_wav(&store::audio_path_in(root, &id), &samples)?;
     store::save_item_in(root, &item)?;
@@ -1597,6 +2174,7 @@ fn scene_demo(s: &mut State) {
             created_at: 1_766_000_000,
             duration: 42.5,
             source: "mic".into(),
+            ai_results: Vec::new(),
             transcripts: vec![Transcript {
                 lang: "ru".into(),
                 created_at: 1_766_000_100,
@@ -1613,6 +2191,7 @@ fn scene_demo(s: &mut State) {
             source: "import".into(),
             transcripts: Vec::new(),
             origin: String::new(),
+            ai_results: Vec::new(),
         },
     ];
     s.selected = None;
@@ -1624,6 +2203,51 @@ fn scene_detail(s: &mut State) {
     scene_demo(s);
     s.selected = Some("demo-1".into());
     s.title_edit = rune::TextEdit::new("Запись 18.12.2025 00:33");
+}
+
+fn scene_ai(s: &mut State) {
+    scene_detail(s);
+    if let Some(it) = s.items.first_mut() {
+        it.ai_results = vec![
+            store::AiResult {
+                action: "Структурировать".into(),
+                prompt: String::new(),
+                text: "## Список покупок\n\n- [ ] Молоко 2 л\n- [x] Хлеб\n- [ ] Яйца, 10 шт\n\n\
+                       ### Напоминания\n\n- Позвонить маме в **19:00**\n- Забрать посылку завтра\n\n\
+                       > Купить до пятницы"
+                    .into(),
+                model: "Qwen3-0.6B".into(),
+                created_at: store::now_unix(),
+            },
+            store::AiResult {
+                action: "Кратко".into(),
+                prompt: String::new(),
+                text: "- Список покупок из трёх позиций\n- Напоминания: звонок и посылка"
+                    .into(),
+                model: "Qwen3-0.6B".into(),
+                created_at: store::now_unix(),
+            },
+        ];
+    }
+    s.detail_tab = 1;
+}
+
+fn scene_light(s: &mut State) {
+    s.theme = "light".into();
+    s.vis_mode = VisMode::DotSphere;
+    s.tab = 0;
+}
+
+fn scene_lightsphere(s: &mut State) {
+    s.theme = "light".into();
+    s.vis_mode = VisMode::Sphere;
+    s.tab = 0;
+}
+
+fn scene_settings_ai(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = 1;
+    s.sync_act_edits();
 }
 
 fn scene_setdots(s: &mut State) {
@@ -1662,6 +2286,10 @@ pub fn spec() -> AppSpec<State> {
             ("wide", scene_wide),
             ("dots", scene_dots),
             ("setdots", scene_setdots),
+            ("ai", scene_ai),
+            ("settings_ai", scene_settings_ai),
+            ("light", scene_light),
+            ("lightsphere", scene_lightsphere),
         ],
         setup: Some(|s: &mut State, waker| s.inbox.set_waker(waker)),
         poll: Some(poll),
@@ -1684,4 +2312,11 @@ pub fn start() {
     #[cfg(not(target_os = "android"))]
     let _ = rune::set_app_icon(include_bytes!("../assets/icon.png"));
     rune::run(spec());
+}
+/// Промпт по умолчанию (если действие удалено, а результат остался).
+pub fn a_default_prompt() -> String {
+    store::default_ai_actions()
+        .first()
+        .map(|a| a.prompt.clone())
+        .unwrap_or_else(|| "Структурируй текст в Markdown.".to_string())
 }
