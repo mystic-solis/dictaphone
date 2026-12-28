@@ -216,6 +216,9 @@ pub struct State {
     pub vis_mode: VisMode,
     /// Тема оформления: neon | light | graphite | mint.
     pub theme: String,
+    /// Своя тема: фон и акцент (0xRRGGBB).
+    pub custom_bg: u32,
+    pub custom_accent: u32,
     /// Распознавание: local | remote (свой сервер).
     pub endpoint_mode: String,
     pub endpoint: String,
@@ -281,6 +284,8 @@ impl Default for State {
             query: String::new(),
             vis_mode: VisMode::from_str(&cfg.vis),
             theme: cfg.theme.clone(),
+            custom_bg: cfg.custom_bg,
+            custom_accent: cfg.custom_accent,
             endpoint_mode: cfg.endpoint_mode.clone(),
             endpoint: cfg.endpoint.clone(),
             endpoint_edit: TextEdit::new(cfg.endpoint.clone()),
@@ -547,6 +552,8 @@ impl State {
         let cfg = store::SettingsFile {
             vis: self.vis_mode.as_str().to_string(),
             theme: self.theme.clone(),
+            custom_bg: self.custom_bg,
+            custom_accent: self.custom_accent,
             lang: self.lang.clone(),
             endpoint_mode: self.endpoint_mode.clone(),
             endpoint: self.endpoint.clone(),
@@ -744,7 +751,7 @@ impl State {
         let scale = 0.85f32.min(620.0 / w.max(h)).max(0.15);
         let vw = (w * scale).round().max(48.0) as u32;
         let vh = (h * scale).round().max(48.0) as u32;
-        let pal = view::palette(&self.theme);
+        let pal = view::palette_for(&self.theme, self.custom_bg, self.custom_accent);
         let accent = [
             (pal.accent.r * 255.0).round() as u8,
             (pal.accent.g * 255.0).round() as u8,
@@ -769,7 +776,7 @@ impl State {
     /// Мини-превью в настройках: тот же рендер визуализации, отдельный буфер 200×200.
     fn render_preview(&mut self) {
         let t = self.vis_t0.elapsed().as_secs_f32();
-        let pal = view::palette(&self.theme);
+        let pal = view::palette_for(&self.theme, self.custom_bg, self.custom_accent);
         let accent = [
             (pal.accent.r * 255.0).round() as u8,
             (pal.accent.g * 255.0).round() as u8,

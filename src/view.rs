@@ -53,7 +53,24 @@ pub struct Pal {
     pub ok: Color,
 }
 
-/// Палитра по идентификатору темы: neon (Тёмная), light, graphite, mint.
+fn mixc(a: Color, b: Color, k: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * k,
+        g: a.g + (b.g - a.g) * k,
+        b: a.b + (b.b - a.b) * k,
+        a: 1.0,
+    }
+}
+
+fn from_hex(hex: u32) -> Color {
+    rgb(
+        ((hex >> 16) & 255) as u8,
+        ((hex >> 8) & 255) as u8,
+        (hex & 255) as u8,
+    )
+}
+
+/// Палитра по идентификатору темы (встроенные) — плюс «своя» из RGB-пары.
 pub fn palette(theme: &str) -> Pal {
     match theme {
         "light" => Pal {
@@ -92,6 +109,55 @@ pub fn palette(theme: &str) -> Pal {
             danger: rgb(229, 72, 77),
             ok: rgb(122, 201, 168),
         },
+        "ocean" => Pal {
+            bg: rgb(5, 11, 22),
+            surface: rgb(11, 21, 38),
+            surface2: rgb(16, 30, 54),
+            border: rgba(255, 255, 255, 0.08),
+            text: rgb(233, 241, 252),
+            muted: rgb(126, 148, 176),
+            accent: rgb(56, 152, 255),
+            accent2: rgb(94, 186, 255),
+            danger: rgb(229, 72, 77),
+            ok: rgb(88, 184, 174),
+        },
+        "sunset" => Pal {
+            bg: rgb(22, 11, 9),
+            surface: rgb(35, 19, 16),
+            surface2: rgb(48, 26, 21),
+            border: rgba(255, 255, 255, 0.08),
+            text: rgb(250, 238, 232),
+            muted: rgb(176, 142, 130),
+            accent: rgb(255, 138, 76),
+            accent2: rgb(255, 174, 106),
+            danger: rgb(229, 72, 77),
+            ok: rgb(122, 201, 158),
+        },
+        "violet" => Pal {
+            bg: rgb(13, 9, 22),
+            surface: rgb(22, 16, 36),
+            surface2: rgb(31, 23, 50),
+            border: rgba(255, 255, 255, 0.08),
+            text: rgb(240, 235, 252),
+            muted: rgb(154, 140, 182),
+            accent: rgb(167, 120, 255),
+            accent2: rgb(196, 154, 255),
+            danger: rgb(229, 72, 77),
+            ok: rgb(122, 201, 182),
+        },
+        "paper" => Pal {
+            bg: rgb(246, 242, 236),
+            surface: rgb(255, 253, 249),
+            surface2: rgb(238, 233, 224),
+            border: rgba(40, 30, 20, 0.12),
+            text: rgb(34, 28, 22),
+            muted: rgb(120, 108, 96),
+            accent: rgb(196, 98, 45),
+            accent2: rgb(224, 130, 74),
+            danger: rgb(200, 52, 58),
+            ok: rgb(52, 140, 102),
+        },
+        "custom" => Pal::default(),
         _ => Pal {
             bg: rgb(7, 8, 11),
             surface: rgb(19, 22, 29),
@@ -104,6 +170,48 @@ pub fn palette(theme: &str) -> Pal {
             danger: rgb(229, 72, 77),
             ok: rgb(88, 184, 154),
         },
+    }
+}
+
+/// Тема «своя»: строится из фона и акцента (0xRRGGBB); остальное выводится автоматически.
+pub fn palette_custom(bg_hex: u32, accent_hex: u32) -> Pal {
+    let bg = from_hex(bg_hex);
+    let accent = from_hex(accent_hex);
+    let lum = bg.r * 0.2126 + bg.g * 0.7152 + bg.b * 0.0722;
+    let dark = lum < 0.5;
+    let white = Color::WHITE;
+    let black = Color::BLACK;
+    let surface = if dark { mixc(bg, white, 0.065) } else { mixc(bg, white, 0.55) };
+    let surface2 = if dark { mixc(bg, white, 0.12) } else { mixc(bg, black, 0.07) };
+    let text = if dark { mixc(bg, white, 0.92) } else { mixc(bg, black, 0.88) };
+    let muted = if dark { mixc(bg, white, 0.56) } else { mixc(bg, black, 0.48) };
+    let accent2 = if dark { mixc(accent, white, 0.22) } else { mixc(accent, white, 0.18) };
+    Pal {
+        bg,
+        surface,
+        surface2,
+        border: if dark { white.alpha(0.09) } else { black.alpha(0.12) },
+        text,
+        muted,
+        accent,
+        accent2,
+        danger: rgb(229, 72, 77),
+        ok: rgb(88, 184, 154),
+    }
+}
+
+/// Палитра с учётом настроек «своей» темы.
+pub fn palette_for(theme: &str, custom_bg: u32, custom_accent: u32) -> Pal {
+    if theme == "custom" {
+        palette_custom(custom_bg, custom_accent)
+    } else {
+        palette(theme)
+    }
+}
+
+impl Default for Pal {
+    fn default() -> Self {
+        palette("neon")
     }
 }
 
@@ -309,7 +417,7 @@ fn frost(e: El, blur: f32, tint: Color) -> El {
 
 /// Строка настройки: подпись · [−] значение [+] (шаговый регулятор).
 fn stepper(
-    key: &'static str,
+    key: &str,
     label: &str,
     value: String,
     pal: Pal,
@@ -352,7 +460,7 @@ fn stepper(
 
 /// Строка настройки + пояснение, за что отвечает параметр.
 fn stepper_hint(
-    key: &'static str,
+    key: &str,
     label: &str,
     value: String,
     pal: Pal,
@@ -371,6 +479,92 @@ fn stepper_hint(
                 .w_full()
                 .child(text(hint.to_string()).font(T_LABEL).color(pal.muted)),
         )
+}
+
+/// Пикер цвета из RGB: образец + три канала (R/G/B, шаг 16).
+fn rgb_picker(
+    key: &'static str,
+    title: &str,
+    pal: Pal,
+    hex_now: u32,
+    get: impl Fn(&State) -> u32 + Copy + 'static,
+    apply: impl Fn(&mut State, u32) + Copy + 'static,
+) -> El {
+    let mut c = col()
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    el()
+                        .w(30.0)
+                        .h(30.0)
+                        .radius(10.0)
+                        .fill(from_hex(hex_now))
+                        .border(1.0, pal.border),
+                )
+                .child(text(title.to_string()).font(T_LABEL).color(pal.text))
+                .child(
+                    text(format!("#{:06X}", hex_now & 0xFF_FFFF))
+                        .font(T_MONO)
+                        .color(pal.muted),
+                ),
+        );
+    for (ch, name, shift) in [("r", "R", 16u32), ("g", "G", 8u32), ("b", "B", 0u32)] {
+        let val = (hex_now >> shift) & 255;
+        let dec = move |s: &mut State| {
+            let h = get(s);
+            let cur = (h >> shift) & 255;
+            let nv = cur.saturating_sub(16);
+            apply(s, (h & !(255u32 << shift)) | (nv << shift));
+        };
+        let inc = move |s: &mut State| {
+            let h = get(s);
+            let cur = (h >> shift) & 255;
+            let nv = (cur + 16).min(255);
+            apply(s, (h & !(255u32 << shift)) | (nv << shift));
+        };
+        c = c.child(stepper(
+            format!("{key}-{ch}").as_str(),
+            name,
+            format!("{val}"),
+            pal,
+            dec,
+            inc,
+        ));
+    }
+    c
+}
+
+/// Пресеты цвета частиц (0 = авто по теме) + свои RGB — для любой сферы.
+fn color_chips(prefix: &'static str, current: u32, pal: Pal) -> El {
+    let mut r = row().gap(6.0).flex_wrap();
+    for (hexv, cname) in [
+        (0u32, "Авто"),
+        (0xF2F6FF, "Белый"),
+        (0x6FA8FF, "Голубой"),
+        (0xB48CFF, "Сиреневый"),
+        (0x7FE8C8, "Мятный"),
+        (0xFF8FB3, "Розовый"),
+        (0xFFD166, "Золотой"),
+    ] {
+        r = r.child(
+            chip(format!("{prefix}-c-{hexv}"), cname, current == hexv, pal).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if prefix == "sp" {
+                        s.sphere.color_hex = hexv;
+                    } else {
+                        s.dot_sphere.color_hex = hexv;
+                    }
+                    s.persist_settings();
+                    tx.instant();
+                },
+            ),
+        );
+    }
+    r
 }
 
 fn section(label: &str, pal: Pal) -> El {
@@ -1266,6 +1460,35 @@ fn settings_page(s: &State, pal: Pal) -> El {
     };
     body = body.child(t_row(("neon", "Тёмная"), ("light", "Светлая")));
     body = body.child(t_row(("graphite", "Графит"), ("mint", "Мята")));
+    body = body.child(t_row(("ocean", "Океан"), ("sunset", "Закат")));
+    body = body.child(t_row(("violet", "Фиолетовая"), ("paper", "Бумага")));
+    body = body.child(theme_card(
+        "custom",
+        "Своя тема",
+        s.theme == "custom",
+        pal,
+        palette_custom(s.custom_bg, s.custom_accent),
+    ));
+    if s.theme == "custom" {
+        let mut cc = col().w_full().gap(10.0);
+        cc = cc.child(rgb_picker(
+            "theme-bg",
+            "Фон (RGB)",
+            pal,
+            s.custom_bg,
+            |s| s.custom_bg,
+            |s, h| s.custom_bg = h,
+        ));
+        cc = cc.child(rgb_picker(
+            "theme-ac",
+            "Акцент (RGB)",
+            pal,
+            s.custom_accent,
+            |s| s.custom_accent,
+            |s, h| s.custom_accent = h,
+        ));
+        body = body.child(cc);
+    }
 
     // визуализация
     body = body.child(section("Визуализация", pal));
@@ -1353,6 +1576,21 @@ fn settings_page(s: &State, pal: Pal) -> El {
     if s.vis_mode == VisMode::Sphere {
         body = body.child(section("Настройки сферы", pal));
         let sp = s.sphere;
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(text("Цвет".to_string()).font(T_LABEL).color(pal.text))
+                .child(color_chips("sp", sp.color_hex, pal)),
+        );
+        body = body.child(rgb_picker(
+            "sp-col",
+            "Свой цвет (RGB)",
+            pal,
+            if sp.color_hex == 0 { 0xE8_F0FF } else { sp.color_hex },
+            |s| if s.sphere.color_hex == 0 { 0xE8_F0FF } else { s.sphere.color_hex },
+            |s, h| s.sphere.color_hex = h,
+        ));
         body = body.child(col().w_full().gap(4.0)
             .child(stepper("sp-count", "Точек", format!("{:.0}", sp.count), pal,
                 |s| s.sphere.count = (s.sphere.count - 250.0).max(0.0),
@@ -1447,6 +1685,14 @@ fn settings_page(s: &State, pal: Pal) -> El {
                 .child(text("Цвет".to_string()).font(T_LABEL).color(pal.text))
                 .child(cchips),
         );
+        body = body.child(rgb_picker(
+            "ds-col",
+            "Свой цвет (RGB)",
+            pal,
+            if d.color_hex == 0 { 0xE8_F0FF } else { d.color_hex },
+            |s| if s.dot_sphere.color_hex == 0 { 0xE8_F0FF } else { s.dot_sphere.color_hex },
+            |s, h| s.dot_sphere.color_hex = h,
+        ));
         body = body.child(col().w_full().gap(8.0)
             .child(stepper_hint("ds-count", "Точек", format!("{:.0}", d.n_dots), pal,
                 |s| s.dot_sphere.n_dots = (s.dot_sphere.n_dots - 500.0).max(0.0),
@@ -1708,7 +1954,7 @@ fn settings_page(s: &State, pal: Pal) -> El {
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let pal = palette(&s.theme);
+    let pal = palette_for(&s.theme, s.custom_bg, s.custom_accent);
     let [top, _right, bottom, _left] = cx.safe_area();
     let bottom = bottom.max(cx.keyboard_inset());
 

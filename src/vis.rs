@@ -72,6 +72,9 @@ pub struct SphereParams {
     /// Количество точек.
     #[serde(default = "d_s_count")]
     pub count: f32,
+    /// Цвет частиц: 0 — авто (по акцентам темы), иначе 0xRRGGBB.
+    #[serde(default)]
+    pub color_hex: u32,
 }
 fn d_s_spin() -> f32 { 0.12 }
 fn d_s_wobble() -> f32 { 0.165 }
@@ -92,6 +95,7 @@ impl Default for SphereParams {
             dot: d_one(),
             bright: d_one(),
             count: d_s_count(),
+            color_hex: 0,
         }
     }
 }
@@ -588,8 +592,17 @@ impl Vis {
             let tw = 0.85 + 0.15 * fsin(t * (1.1 + seed * 2.4) + seed * 40.0);
             let bright =
                 ((0.70 + 0.60 * front) * (0.62 + 0.55 * fa) * tw * bright_gain).clamp(0.0, 1.4);
-            let tint = mix(accent, accent2, seed);
-            let col = mix(white, tint, 0.30);
+            let col = if prm.color_hex != 0 {
+                let h = prm.color_hex;
+                [
+                    ((h >> 16) & 255) as f32,
+                    ((h >> 8) & 255) as f32,
+                    (h & 255) as f32,
+                ]
+            } else {
+                let tint = mix(accent, accent2, seed);
+                mix(white, tint, 0.30)
+            };
             // чёткая точка: маленькое ядро и узкая сигма (широкий гаусс даёт «мутность»)
             let r_dot = (0.58 + 0.36 * front) * unit;
             splat_gauss(

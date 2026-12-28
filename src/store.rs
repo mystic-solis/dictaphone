@@ -217,6 +217,18 @@ pub struct SettingsFile {
     /// «Длинный режим»: Общее слева, Записи и Настройки — справа (широкое окно).
     #[serde(default)]
     pub wide: bool,
+    /// Своя тема: цвет фона и акцента (0xRRGGBB), тема `custom`.
+    #[serde(default = "default_custom_bg")]
+    pub custom_bg: u32,
+    #[serde(default = "default_custom_accent")]
+    pub custom_accent: u32,
+}
+
+fn default_custom_bg() -> u32 {
+    0x0708_0B
+}
+fn default_custom_accent() -> u32 {
+    0x4F8E_F7
 }
 
 fn default_blur() -> f32 {
@@ -248,6 +260,8 @@ impl Default for SettingsFile {
             dots: crate::vis::DotSphereParams::default(),
             blur: default_blur(),
             wide: true,
+            custom_bg: default_custom_bg(),
+            custom_accent: default_custom_accent(),
         }
     }
 }
