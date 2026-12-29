@@ -2623,7 +2623,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(
             row()
                 .key("toast-layer")
-                .pin(Some(0.0), None, Some(74.0), Some(0.0))
+                .pin(Some(0.0), None, Some(0.0), Some(84.0))
                 .items_center()
                 .justify_center()
                 .child(frost(card, s.blur, pal.surface2.alpha(0.85))),

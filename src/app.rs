@@ -2278,6 +2278,14 @@ fn scene_lightsphere(s: &mut State) {
     s.tab = 0;
 }
 
+fn scene_toast(s: &mut State) {
+    s.toast = Some(Toast {
+        text: "Запись сохранена: Запись 29.12.2026 08:51".into(),
+        at: Instant::now(),
+        open_id: Some("demo-1".into()),
+    });
+}
+
 fn scene_detail_blur0(s: &mut State) {
     scene_detail(s);
     s.blur = 0.0;
@@ -2338,6 +2346,7 @@ pub fn spec() -> AppSpec<State> {
             ("setdots", scene_setdots),
             ("ai", scene_ai),
             ("detail0", scene_detail_blur0),
+            ("toast", scene_toast),
             ("settings_ai", scene_settings_ai),
             ("settings_themes", scene_settings_themes),
             ("settings_vis", scene_settings_vis),
