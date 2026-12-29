@@ -102,6 +102,8 @@ pub enum Msg {
     },
     /// Не удалось скачать модель.
     ModelFailed(String),
+    /// Файл модели скопирован в хранилище приложения (Android SAF).
+    ModelCopied(Result<String, String>),
     /// Разовое уведомление (тост).
     Notice(String),
 }
@@ -288,6 +290,8 @@ pub struct State {
     vis_prev: vis::Vis,
     vis_size: (u32, u32),
     vis_t0: Instant,
+    /// Момент последнего кадра визуализации (ограничение ~30 fps).
+    last_frame: Instant,
     vis_last: Instant,
     /// Сглаженные полосы bass/mid/high для визуализации.
     pub bands: [f32; 3],
@@ -382,6 +386,7 @@ impl Default for State {
             vis_prev: vis::Vis::new(),
             vis_size: (0, 0),
             vis_t0: Instant::now(),
+            last_frame: Instant::now(),
             vis_last: Instant::now(),
             bands: [0.0; 3],
             sphere: cfg.sphere,
@@ -975,6 +980,11 @@ impl State {
         }
         self.player = None;
         self.play_progress = 0.0;
+        #[cfg(target_os = "android")]
+        if !crate::android_perm::ensure_record_permission() {
+            self.notify("Нужно разрешить доступ к микрофону — подтвердите запрос и нажмите запись ещё раз");
+            return;
+        }
         match Recorder::start() {
             Ok(recorder) => {
                 let id = store::new_id();
@@ -1165,18 +1175,21 @@ impl State {
             ..Default::default()
         }
         .filter("JSON", &["json"]);
-        tx.save_file(options, |s: &mut State, result, tx| match result {
-            Ok(Some(path)) => {
+        tx.pick_save_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(handle)) => {
                 let preset = VisPreset {
                     vis: s.vis_mode.as_str().into(),
                     sphere: s.sphere,
                     dots: s.dot_sphere,
                     blur: Some(s.blur),
                 };
-                match serde_json::to_string_pretty(&preset)
+                let saved = serde_json::to_string_pretty(&preset)
                     .map_err(|e| e.to_string())
-                    .and_then(|txt| std::fs::write(&path, txt).map_err(|e| e.to_string()))
-                {
+                    .and_then(|txt| match handle.path() {
+                        Some(path) => std::fs::write(path, txt).map_err(|e| e.to_string()),
+                        None => handle.write_bytes(txt.as_bytes()).map_err(|e| e.to_string()),
+                    });
+                match saved {
                     Ok(()) => s.notify("Настройки сферы экспортированы"),
                     Err(e) => s.notify(format!("Экспорт: {e}")),
                 }
@@ -1194,11 +1207,16 @@ impl State {
             ..Default::default()
         }
         .filter("JSON", &["json"]);
-        tx.open_file(options, |s: &mut State, result, tx| match result {
-            Ok(Some(path)) => {
-                match std::fs::read_to_string(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|txt| serde_json::from_str::<VisPreset>(&txt).map_err(|e| e.to_string()))
+        tx.pick_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(handle)) => {
+                let text = match handle.path() {
+                    Some(path) => std::fs::read_to_string(path).map_err(|e| e.to_string()),
+                    None => handle
+                        .read_bytes()
+                        .map_err(|e| e.to_string())
+                        .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())),
+                };
+                match text.and_then(|txt| serde_json::from_str::<VisPreset>(&txt).map_err(|e| e.to_string()))
                 {
                     Ok(p) => {
                         s.sphere = p.sphere;
@@ -1330,18 +1348,49 @@ impl State {
         self.persist_settings();
     }
 
-    /// Выбрать файл локальной модели (.gguf).
+    /// Выбрать файл локальной модели (.gguf). На Android SAF-файл копируется в хранилище
+    /// приложения (llama.cpp умеет открывать только обычный путь на диске).
     pub fn pick_llm_model(&mut self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
             title: "Модель GGUF".into(),
             ..Default::default()
         }
         .filter("GGUF", &["gguf"]);
-        tx.open_file(options, |s: &mut State, result, tx| match result {
-            Ok(Some(path)) => {
-                s.llm.local_model = path.display().to_string();
-                s.persist_settings();
-                s.notify("Модель выбрана");
+        tx.pick_file(options, |s: &mut State, result, tx| match result {
+            Ok(Some(handle)) => {
+                if let Some(path) = handle.path() {
+                    s.llm.local_model = path.display().to_string();
+                    s.persist_settings();
+                    s.notify("Модель выбрана");
+                } else {
+                    let name: String = handle
+                        .name()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+                        .collect();
+                    let name = if name.is_empty() { "model.gguf".to_string() } else { name };
+                    let dir = store::data_dir().join("models");
+                    let inbox = s.inbox.clone();
+                    s.notify("Копирование модели в хранилище приложения…");
+                    let res = std::thread::Builder::new()
+                        .name("dictaphone-model-copy".into())
+                        .spawn(move || {
+                            let r = (|| -> Result<String, String> {
+                                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                                let dst = dir.join(&name);
+                                let tmp = dir.join(format!("{name}.part"));
+                                let mut rdr = handle.reader().map_err(|e| e.to_string())?;
+                                let mut out = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                                std::io::copy(&mut rdr, &mut out).map_err(|e| e.to_string())?;
+                                std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+                                Ok(dst.display().to_string())
+                            })();
+                            inbox.push(Msg::ModelCopied(r));
+                        });
+                    if res.is_err() {
+                        s.notify("Не удалось скопировать модель");
+                    }
+                }
                 tx.instant();
             }
             Ok(None) => {}
@@ -1880,6 +1929,16 @@ impl State {
                 self.notify(format!("Загрузка модели: {e}"));
                 true
             }
+            Msg::ModelCopied(Ok(path)) => {
+                self.llm.local_model = path;
+                self.persist_settings();
+                self.notify("Модель выбрана");
+                true
+            }
+            Msg::ModelCopied(Err(e)) => {
+                self.notify(format!("Модель: {e}"));
+                true
+            }
             Msg::Progress { id, stage, frac } => {
                 if let Some(job) = self.jobs.get_mut(&id) {
                     job.stage = stage;
@@ -2100,20 +2159,36 @@ fn env_f32(key: &str) -> Option<f32> {
 
 /// Вызывается каждый кадр; возвращает true, если состояние изменилось.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if std::env::var_os("DICTAPHONE_FRAME_LOG").is_some() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let t0 = T0.get_or_init(std::time::Instant::now);
+        let n = N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n % 60 == 0 {
+            eprintln!("poll: {} calls in {:.2}s", n, t0.elapsed().as_secs_f32());
+        }
+    }
     let mut changed = false;
     for msg in s.inbox.take() {
         changed |= s.apply(msg);
     }
     changed |= s.tick();
-    // визуализация видна на вкладке «Общее» или всегда в «длинном режиме» — рисуем каждый кадр
+    // Визуализация: кадр не чаще ~30 fps. Pixels::set сам будит окно на отрисовку,
+    // а Rune вызывает poll на каждом кадре — без гейта цикл крутится на сотнях fps.
     if s.vis_mode != VisMode::None {
-        s.render_vis(now);
-        tx.wake_after(Duration::from_millis(33));
-    }
-    // мини-превью в настройках — тоже живое
-    if s.tab == 2 && s.vis_mode != VisMode::None {
-        s.render_preview();
-        tx.wake_after(Duration::from_millis(33));
+        let interval = Duration::from_millis(33);
+        let elapsed = s.last_frame.elapsed();
+        if elapsed >= interval {
+            s.last_frame = Instant::now();
+            s.render_vis(now);
+            // мини-превью в настройках — тоже живое
+            if s.tab == 2 {
+                s.render_preview();
+            }
+        }
+        let left = interval.saturating_sub(s.last_frame.elapsed());
+        tx.wake_after(left.max(Duration::from_millis(1)));
     }
     if changed {
         tx.instant();
@@ -2278,6 +2353,11 @@ fn scene_lightsphere(s: &mut State) {
     s.tab = 0;
 }
 
+fn scene_newproj(s: &mut State) {
+    scene_projects(s);
+    s.new_project = Some(TextEdit::new(""));
+}
+
 fn scene_toast(s: &mut State) {
     s.toast = Some(Toast {
         text: "Запись сохранена: Запись 29.12.2026 08:51".into(),
@@ -2347,6 +2427,7 @@ pub fn spec() -> AppSpec<State> {
             ("ai", scene_ai),
             ("detail0", scene_detail_blur0),
             ("toast", scene_toast),
+            ("newproj", scene_newproj),
             ("settings_ai", scene_settings_ai),
             ("settings_themes", scene_settings_themes),
             ("settings_vis", scene_settings_vis),

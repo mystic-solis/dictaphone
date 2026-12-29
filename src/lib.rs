@@ -2,6 +2,8 @@
 //!
 //! Desktop-точка входа — `src/main.rs`; Android-точка входа (`JNI_OnLoad`) — `android_main!` ниже.
 
+#[cfg(target_os = "android")]
+pub mod android_perm;
 pub mod app;
 pub mod asr;
 pub mod audio;

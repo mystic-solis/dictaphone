@@ -716,27 +716,26 @@ fn projects_row(s: &State, pal: Pal) -> El {
     let mut block = col().key("projects-block").w_full().gap(6.0).child(chips_row);
 
     if let Some(idx) = s.editing_project {
-        let mut edit_row = row()
+        let input = text_input(&s.project_name_edit, type_::BODY)
+            .key("proj-rename")
+            .label("Новое имя проекта")
+            .single_line()
+            .w_full()
+            .color(pal.text)
+            .h(34.0)
+            .px(8.0)
+            .py(6.0)
+            .radius(8.0)
+            .fill(pal.surface)
+            .border(1.0, pal.border)
+            .on_edit(|s: &mut State| &mut s.project_name_edit)
+            .on_submit(|s: &mut State, tx: &mut Tx| {
+                s.commit_edit_project();
+                tx.instant();
+            });
+        let buttons = row()
             .gap(6.0)
             .center_y()
-            .child(
-                text_input(&s.project_name_edit, type_::BODY)
-                    .key("proj-rename")
-                    .label("Новое имя проекта")
-                    .single_line()
-                    .color(pal.text)
-                    .h(32.0)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(8.0)
-                    .fill(pal.surface)
-                    .border(1.0, pal.border)
-                    .on_edit(|s: &mut State| &mut s.project_name_edit)
-                    .on_submit(|s: &mut State, tx: &mut Tx| {
-                        s.commit_edit_project();
-                        tx.instant();
-                    }),
-            )
             .child(btn("proj-save", "Сохранить", true, pal).on_press(|s: &mut State, tx: &mut Tx| {
                 s.commit_edit_project();
                 tx.instant();
@@ -749,32 +748,32 @@ fn projects_row(s: &State, pal: Pal) -> El {
                 s.cancel_edit_project();
                 tx.instant();
             }));
+        let edit_row = col().key("proj-edit-row").w_full().gap(6.0).child(input).child(buttons);
         block = block.child(el().w_full().grow(1.0).child(edit_row));
     }
 
     if let Some(edit) = &s.new_project {
-        let row_new = row()
+        let input = text_input(edit, type_::BODY)
+            .key("proj-new")
+            .label("Имя папки проекта")
+            .single_line()
+            .w_full()
+            .placeholder("Например, Встречи", pal.muted)
+            .color(pal.text)
+            .h(34.0)
+            .px(8.0)
+            .py(6.0)
+            .radius(8.0)
+            .fill(pal.surface)
+            .border(1.0, pal.border)
+            .on_edit(|s: &mut State| s.new_project.as_mut().unwrap())
+            .on_submit(|s: &mut State, tx: &mut Tx| {
+                s.create_project_from_input();
+                tx.instant();
+            });
+        let buttons = row()
             .gap(6.0)
             .center_y()
-            .child(
-                text_input(edit, type_::BODY)
-                    .key("proj-new")
-                    .label("Имя папки проекта")
-                    .single_line()
-                    .placeholder("Например, Встречи", pal.muted)
-                    .color(pal.text)
-                    .h(32.0)
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(8.0)
-                    .fill(pal.surface)
-                    .border(1.0, pal.border)
-                    .on_edit(|s: &mut State| s.new_project.as_mut().unwrap())
-                    .on_submit(|s: &mut State, tx: &mut Tx| {
-                        s.create_project_from_input();
-                        tx.instant();
-                    }),
-            )
             .child(btn("proj-new-ok", "Создать", true, pal).on_press(|s: &mut State, tx: &mut Tx| {
                 s.create_project_from_input();
                 tx.instant();
@@ -783,6 +782,7 @@ fn projects_row(s: &State, pal: Pal) -> El {
                 s.cancel_new_project();
                 tx.instant();
             }));
+        let row_new = col().key("proj-new-row").w_full().gap(6.0).child(input).child(buttons);
         block = block.child(el().w_full().grow(1.0).child(row_new));
     }
 
