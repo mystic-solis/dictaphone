@@ -2284,6 +2284,16 @@ fn scene_detail_blur0(s: &mut State) {
     s.blur_detail = 0.0;
 }
 
+fn scene_settings_themes(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = 2;
+}
+
+fn scene_settings_vis(s: &mut State) {
+    scene_settings(s);
+    s.settings_tab = 3;
+}
+
 fn scene_settings_ai(s: &mut State) {
     scene_settings(s);
     s.settings_tab = 1;
@@ -2329,6 +2339,8 @@ pub fn spec() -> AppSpec<State> {
             ("ai", scene_ai),
             ("detail0", scene_detail_blur0),
             ("settings_ai", scene_settings_ai),
+            ("settings_themes", scene_settings_themes),
+            ("settings_vis", scene_settings_vis),
             ("light", scene_light),
             ("lightsphere", scene_lightsphere),
         ],
