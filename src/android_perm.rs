@@ -4,7 +4,7 @@
 //! разрешение и при отсутствии показывает системный диалог. Метод возвращает `true`,
 //! только если разрешение уже выдано.
 
-use jni::objects::JValue;
+use jni::objects::JValueOwned;
 use jni::JavaVM;
 
 const ACTIVITY_CLASS: &str = "dev/rune/dictaphone/MainActivity";
@@ -25,7 +25,7 @@ pub fn ensure_record_permission() -> bool {
         return false;
     };
     match env.call_static_method(class, "ensureRecordPermission", "()Z", &[]) {
-        Ok(JValue::Boolean(v)) => v,
+        Ok(JValueOwned::Bool(v)) => v != 0,
         Ok(_) => false,
         Err(_) => {
             let _ = env.exception_clear();
