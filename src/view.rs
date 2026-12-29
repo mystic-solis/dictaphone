@@ -852,7 +852,9 @@ fn home_page(s: &State, pal: Pal) -> El {
                     .font(T_BODY)
                     .color(if empty { pal.muted } else { pal.text })
                     .wrap()
-                    .max_lines(5),
+                    .max_lines(5)
+                    // показываем последние 5 строк (хвост), начало сворачивается в «…»
+                    .elide_head(),
             );
         page = page.child(frost(card, s.blur, pal.surface.alpha(0.72)));
     } else {
