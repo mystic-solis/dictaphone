@@ -131,7 +131,8 @@ rune android run --abi arm64-v8a
 Оригинал расшифровки не меняется; ИИ-результаты хранятся рядом в `meta.json` (`ai_results`) и
 рендерятся как Markdown (заголовки, списки, чекбоксы `- [ ]`, код).
 
-- **Движки:** локальный `llama.cpp` (через `llama-server` рядом с `llama-cli`) или облачный
+- **Движки:** локальный `llama.cpp`, встроенный в приложение (крэйт `llama-cpp-2`, один путь для
+  Windows и Android, без внешних процессов) или облачный
   OpenAI-совместимый API (`…/v1/chat/completions`: OpenAI, OpenRouter, Groq, Ollama, LM Studio).
 - **Модели до 1 млрд:** любая GGUF-модель; пресеты в настройках — Qwen3-0.6B (лучший русский,
   ~400 МБ Q4_K_M), Qwen2.5-0.5B, Gemma-3-1B-it, Llama-3.2-1B-Instruct. Кнопка «Скачать модель»
@@ -144,6 +145,18 @@ rune android run --abi arm64-v8a
   (запускает первое действие).
 - Проверка из CLI: `cargo run --example ai_cli -- <model.gguf> ["текст"] ["промпт"]`.
 
-Ограничение: на Windows локальный инференс запускает `llama-server.exe` (каталог рядом с
-`llama-cli`, по умолчанию `C:\Tools\llamacpp`). На Android запуск внешнего процесса недоступен —
-там работает облачный движок; локальная модель на телефоне требует встроенной сборки llama.cpp.
+Локальный инференс — нативный `llama.cpp` (крэйт `llama-cpp-2`): собирается вместе с приложением
+(cmake + C++ компилятор; для Android — NDK-тулчейн, как и для остальных нативных зависимостей).
+Выбранный `.gguf` можно положить в память телефона и выбрать файл через системный диалог; скачивание
+с Hugging Face работает на обеих платформах. ``llama-cli`` больше не требуется.
+
+### Сборка с локальным LLM (llama.cpp)
+
+Крэйт `llama-cpp-2` собирает llama.cpp через CMake и генерирует привязки через `bindgen`, которому
+нужен `libclang`:
+
+- Windows: установите LLVM/`pip install libclang` и задайте `LIBCLANG_PATH` на папку с
+  `libclang.dll` (здесь — `.cargo/config.toml` → `C:/Tools/libclang`), плюс CMake и MSVC
+  Build Tools (Visual Studio 2022).
+- Android: NDK-тулчейн + CMake, как для остальных нативных зависимостей Rune; тот же код
+  инференса работает без внешних процессов.

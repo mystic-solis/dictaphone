@@ -102,160 +102,124 @@ pub fn process(transcript: &str, action_prompt: &str, cfg: &LlmConfig) -> Result
     Ok(md)
 }
 
-/// Путь к llama-server рядом с llama-cli (тот же каталог сборки llama.cpp).
-fn server_path(cli: &str) -> String {
-    let p = std::path::Path::new(cli);
-    let name = if cfg!(windows) {
-        "llama-server.exe"
-    } else {
-        "llama-server"
-    };
-    if p.parent().is_some_and(|d| !d.as_os_str().is_empty()) {
-        p.with_file_name(name).to_string_lossy().into_owned()
-    } else {
-        name.to_string()
+static BACKEND: std::sync::OnceLock<llama_cpp_2::llama_backend::LlamaBackend> =
+    std::sync::OnceLock::new();
+static BACKEND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Общий бэкенд llama.cpp (инициализируется один раз на процесс).
+fn llama_backend() -> Result<&'static llama_cpp_2::llama_backend::LlamaBackend, String> {
+    if let Some(b) = BACKEND.get() {
+        return Ok(b);
     }
-}
-
-struct KillOnDrop(std::process::Child);
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+    let _g = BACKEND_LOCK.lock().map_err(|_| "блокировка llama.cpp".to_string())?;
+    if let Some(b) = BACKEND.get() {
+        return Ok(b);
     }
+    let mut b = llama_cpp_2::llama_backend::LlamaBackend::init()
+        .map_err(|e| format!("llama.cpp init: {e}"))?;
+    // без потокового вывода логов llama.cpp в stderr
+    b.void_logs();
+    let _ = BACKEND.set(b);
+    Ok(BACKEND.get().expect("backend just set"))
 }
 
-fn free_port() -> Result<u16, String> {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("порт: {e}"))?;
-    Ok(l.local_addr().map_err(|e| e.to_string())?.port())
-}
-
-/// Локальный запуск: поднять временный llama-server с моделью и сходить в /v1/chat/completions.
-/// Так промпт передаётся по HTTP в UTF-8 (аргументы командной строки на Windows ломают кириллицу)
-/// и модель применяет свой chat-шаблон.
+/// Локальный инференс на встроенном llama.cpp (крэйт `llama-cpp-2`): работает и на Windows,
+/// и на Android — без внешних процессов и без llama-cli.
 fn run_local(text: &str, sys: &str, cfg: &LlmConfig) -> Result<String, String> {
-    if cfg.local_model.trim().is_empty() {
+    use llama_cpp_2::context::params::LlamaContextParams;
+    use llama_cpp_2::llama_batch::LlamaBatch;
+    use llama_cpp_2::model::params::LlamaModelParams;
+    use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+    use llama_cpp_2::sampling::LlamaSampler;
+    use std::num::NonZeroU32;
+
+    let model_path = cfg.local_model.trim();
+    if model_path.is_empty() {
         return Err("не выбрана локальная модель (.gguf) в настройках".into());
     }
-    if !std::path::Path::new(&cfg.local_model).is_file() {
-        return Err(format!("файл модели не найден: {}", cfg.local_model));
+    if !std::path::Path::new(model_path).is_file() {
+        return Err(format!("файл модели не найден: {model_path}"));
     }
-    let cli = if cfg.local_cli.trim().is_empty() {
-        default_cli()
-    } else {
-        cfg.local_cli.trim().to_string()
-    };
-    let server = server_path(&cli);
-    if !std::path::Path::new(&server).is_file() && server != "llama-server" && server != "llama-server.exe" {
-        return Err(format!(
-            "рядом с llama-cli не найден llama-server: {}",
-            server
-        ));
-    }
-    let port = free_port()?;
-    let mut cmd = Command::new(&server);
-    cmd.arg("-m")
-        .arg(cfg.local_model.trim())
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        .arg("-c")
-        .arg("8192")
-        .arg("-t")
-        .arg(cfg.threads.max(1).to_string())
-        .arg("-np")
-        .arg("1")
-        .arg("--reasoning")
-        .arg("off")
-        .arg("--reasoning-budget")
-        .arg("0")
-        .arg("--no-warmup")
-        .arg("--no-ui")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("не удалось запустить llama-server ({server}): {e}"))?;
-    let _guard = KillOnDrop(child);
+    let backend = llama_backend()?;
+    let model = LlamaModel::load_from_file(backend, model_path, &LlamaModelParams::default())
+        .map_err(|e| format!("не удалось загрузить модель: {e}"))?;
 
-    // ждём готовности сервера
-    let probe = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(3))
-        .build();
-    let base = format!("http://127.0.0.1:{port}");
-    let t0 = std::time::Instant::now();
-    loop {
-        if t0.elapsed() > std::time::Duration::from_secs(90) {
-            return Err("llama-server не запустился за 90 секунд".into());
+    // chat-шаблон из GGUF-метаданных; иначе — ChatML как запасной вариант
+    let prompt = match model.chat_template(None) {
+        Ok(tmpl) => {
+            let msgs = vec![
+                LlamaChatMessage::new("system".into(), sys.into())
+                    .map_err(|e| format!("шаблон: {e}"))?,
+                LlamaChatMessage::new("user".into(), text.into())
+                    .map_err(|e| format!("шаблон: {e}"))?,
+            ];
+            model
+                .apply_chat_template(&tmpl, &msgs, true)
+                .map_err(|e| format!("шаблон чата: {e}"))?
         }
-        if let Ok(r) = probe.get(&format!("{base}/health")).call()
-            && r.status() == 200
-        {
+        Err(_) => format!(
+            "<|im_start|>system\n{sys}<|im_end|>\n<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n"
+        ),
+    };
+
+    let vocab = model.vocab();
+    let mut tokens = vocab.tokenize(prompt.as_bytes(), vocab.should_add_bos(), true);
+    let max_out = cfg.max_tokens.clamp(64, 4096) as usize;
+    let n_ctx = 8192u32;
+    let fit = (n_ctx as usize).saturating_sub(max_out + 8);
+    if fit > 0 && tokens.len() > fit {
+        tokens.truncate(fit);
+    }
+    if tokens.is_empty() {
+        return Err("пустой промпт после токенизации".into());
+    }
+    let n_batch = tokens.len().max(512) as u32;
+    let n_threads = cfg.threads.max(1) as i32;
+    let mut ctx = model
+        .new_context(
+            backend,
+            LlamaContextParams::default()
+                .with_n_ctx(Some(NonZeroU32::new(n_ctx).unwrap()))
+                .with_n_batch(n_batch)
+                .with_n_threads(n_threads)
+                .with_n_threads_batch(n_threads),
+        )
+        .map_err(|e| format!("контекст llama.cpp: {e}"))?;
+
+    let mut batch = LlamaBatch::new(n_batch as usize, 1);
+    let last = tokens.len() - 1;
+    for (i, tok) in tokens.iter().enumerate() {
+        batch
+            .add(*tok, i as i32, &[0], i == last)
+            .map_err(|e| format!("батч: {e}"))?;
+    }
+    ctx.decode(&mut batch).map_err(|e| format!("декодирование промпта: {e}"))?;
+
+    let mut sampler = LlamaSampler::chain_simple([
+        LlamaSampler::temp(0.2),
+        LlamaSampler::dist(42),
+    ]);
+    let mut out_bytes: Vec<u8> = Vec::new();
+    let mut n_past = tokens.len() as i32;
+    let mut n_cur = batch.n_tokens();
+    let mut n_decoded = 0usize;
+    while n_decoded < max_out {
+        let token = sampler.sample(&ctx, n_cur - 1);
+        sampler.accept(token);
+        if vocab.is_eog(token) {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        out_bytes.extend_from_slice(&vocab.token_to_piece(token, false, None));
+        n_decoded += 1;
+        batch.clear();
+        batch
+            .add(token, n_past, &[0], true)
+            .map_err(|e| format!("батч: {e}"))?;
+        n_past += 1;
+        n_cur = batch.n_tokens();
+        ctx.decode(&mut batch).map_err(|e| format!("декодирование: {e}"))?;
     }
-
-    let body = serde_json::json!({
-        "model": "local",
-        "temperature": 0.2,
-        "max_tokens": cfg.max_tokens.max(256),
-        "chat_template_kwargs": { "enable_thinking": false },
-        "messages": [
-            {"role": "system", "content": sys},
-            {"role": "user", "content": text},
-        ],
-    });
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(300))
-        .build();
-    let resp = match agent
-        .post(&format!("{base}/v1/chat/completions"))
-        .set("Content-Type", "application/json")
-        .send_string(&body.to_string())
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let msg = r.into_string().unwrap_or_default();
-            return Err(format!(
-                "llama-server ответил {code}: {}",
-                msg.chars().take(300).collect::<String>()
-            ));
-        }
-        Err(e) => return Err(format!("запрос к llama-server: {e}")),
-    };
-    let raw = resp.into_string().map_err(|e| e.to_string())?;
-    let v: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("JSON llama-server: {e}"))?;
-    let content = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| {
-        format!(
-            "нет choices[0].message.content: {}",
-            raw.chars().take(300).collect::<String>()
-        )
-    })?;
-    Ok(content.to_string())
-}
-
-fn clean_cli_output(raw: &str) -> String {
-    let mut s = raw.to_string();
-    // отрезать технические строки llama-cli (load time, print_info)
-    let mut lines: Vec<&str> = Vec::new();
-    for line in s.lines() {
-        let l = line.trim_end();
-        if l.starts_with("llama_") || l.starts_with("load_") || l.starts_with("print_info:") {
-            continue;
-        }
-        lines.push(l);
-    }
-    s = lines.join("\n");
-    s.trim().to_string()
+    Ok(String::from_utf8_lossy(&out_bytes).into_owned())
 }
 
 fn run_cloud(text: &str, sys: &str, cfg: &LlmConfig) -> Result<String, String> {

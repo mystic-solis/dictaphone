@@ -407,9 +407,8 @@ impl Pal {
 /// «Стекло»: размытие фона + полупрозрачная заливка (сила размытия из настроек).
 fn frost(e: El, blur: f32, tint: Color) -> El {
     if blur > 0.5 {
-        // заливка тем прозрачнее, чем сильнее блюр — иначе «стекло» перекрывает размытие
-        let k = (1.0 - (blur / 160.0).min(0.45)).max(0.45);
-        e.backdrop_blur(blur).fill(tint.alpha(tint.a * k))
+        // сильно прозрачная заливка — блюр реально виден сквозь «стекло»
+        e.backdrop_blur(blur).fill(tint.alpha(tint.a * 0.45))
     } else {
         e.fill(tint)
     }
@@ -1509,7 +1508,7 @@ fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
                     .grow(1.0)
                     .min_h(0.0)
                     .scroll(ScrollSpec { stick_bottom: false })
-                    .child(md_view(&md, pal)),
+                    .child(md_view(&md, pal, Some((&id, r_idx)))),
             );
             sheet_body = sheet_body.child(
                 row()
@@ -1555,7 +1554,7 @@ fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
     let mut scrim = el()
         .key("scrim-detail")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.55))
+        .fill(Color::BLACK.alpha(0.20))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.close_detail();
             tx.instant();
@@ -1569,8 +1568,10 @@ fn detail_sheet(s: &State, item: &Item, pal: Pal) -> El {
             .px(18.0)
             .pt(14.0)
             .pb(14.0)
+            // клики по самой карточке (фон, текст, волна) не должны закрывать её
+            .on_press(|_s: &mut State, _tx: &mut Tx| {})
             .child(sheet_body),
-        s.blur,
+        s.blur_detail,
         pal.surface.alpha(0.74),
     ));
     scrim
@@ -1615,29 +1616,22 @@ fn theme_card(id: &'static str, name: &str, active: bool, pal: Pal, own: Pal) ->
 fn settings_page(s: &State, pal: Pal) -> El {
     let mut body = col().w_full().gap(10.0);
 
-    // подвкладки настроек: Общие / ИИ
-    body = body.child(
-        row()
-            .w_full()
-            .gap(6.0)
-            .flex_wrap()
-            .child(
-                chip("st-common", "Общие", s.settings_tab == 0, pal).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        s.set_settings_tab(0);
-                        tx.instant();
-                    },
-                ),
-            )
-            .child(
-                chip("st-ai", "ИИ", s.settings_tab == 1, pal).on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        s.set_settings_tab(1);
-                        tx.instant();
-                    },
-                ),
-            ),
-    );
+    // подвкладки настроек: Общие / ИИ / Темы / Визуализация
+    let mut stabs = row().w_full().gap(6.0).flex_wrap();
+    for (id, label, idx) in [
+        ("st-common", "Общие", 0u8),
+        ("st-ai", "ИИ", 1),
+        ("st-themes", "Темы", 2),
+        ("st-vis", "Визуализация", 3),
+    ] {
+        stabs = stabs.child(
+            chip(id, label, s.settings_tab == idx, pal).on_press(move |s: &mut State, tx: &mut Tx| {
+                s.set_settings_tab(idx);
+                tx.instant();
+            }),
+        );
+    }
+    body = body.child(stabs);
 
     if s.settings_tab == 0 {
     // раскладка (на десктопе): обычная или длинный режим
@@ -1660,6 +1654,70 @@ fn settings_page(s: &State, pal: Pal) -> El {
         );
     }
 
+    // эффект стекла
+    body = body.child(section("Эффекты", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(stepper(
+                "glass-blur",
+                "Размытие стекла (окна)",
+                format!("{:.0}", s.blur),
+                pal,
+                |s| s.blur = (s.blur - 3.0).max(0.0),
+                |s| s.blur = (s.blur + 3.0).max(0.0),
+            ))
+            .child(stepper(
+                "glass-blur-detail",
+                "Размытие стекла (карточка записи)",
+                format!("{:.0}", s.blur_detail),
+                pal,
+                |s| s.blur_detail = (s.blur_detail - 3.0).max(0.0),
+                |s| s.blur_detail = (s.blur_detail + 3.0).max(0.0),
+            )),
+    );
+
+    // проект
+    body = body.child(section("Проект", pal));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text(store::project_name(&s.project_root())).font(T_LABEL).color(pal.text))
+            .child(
+                text(s.project_root().display().to_string())
+                    .font(T_LABEL)
+                    .color(pal.muted)
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(
+                        btn("set-import", "Импорт файлов", false, pal)
+                            .child(icon_stroke(IC_IMPORT, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.pick_files(tx);
+                                tx.instant();
+                            }),
+                    )
+                    .child(
+                        btn("set-scan", "Сканировать папку", false, pal)
+                            .child(icon_stroke(IC_SCAN, pal.muted, 14.0))
+                            .on_press(|s: &mut State, tx: &mut Tx| {
+                                s.scan_project();
+                                s.notify("Сканирую папку проекта…");
+                                tx.instant();
+                            }),
+                    ),
+            ),
+    );
+
+        }
+
+    if s.settings_tab == 2 {
     // темы
     body = body.child(section("Тема оформления", pal));
     let t_row = |a: (&'static str, &str), b: (&'static str, &str)| -> El {
@@ -1701,6 +1759,9 @@ fn settings_page(s: &State, pal: Pal) -> El {
         body = body.child(cc);
     }
 
+    }
+
+    if s.settings_tab == 3 {
     // визуализация
     body = body.child(section("Визуализация", pal));
     body = body.child(
@@ -2017,56 +2078,6 @@ fn settings_page(s: &State, pal: Pal) -> El {
                     tx.instant();
                 }))));
     }
-    // эффект стекла
-    body = body.child(section("Эффекты", pal));
-    body = body.child(
-        col().w_full().gap(6.0).child(stepper(
-            "glass-blur",
-            "Размытие стекла (окна)",
-            format!("{:.0}", s.blur),
-            pal,
-            |s| s.blur = (s.blur - 3.0).max(0.0),
-            |s| s.blur = (s.blur + 3.0).max(0.0),
-        )),
-    );
-
-    // проект
-    body = body.child(section("Проект", pal));
-    body = body.child(
-        col()
-            .w_full()
-            .gap(6.0)
-            .child(text(store::project_name(&s.project_root())).font(T_LABEL).color(pal.text))
-            .child(
-                text(s.project_root().display().to_string())
-                    .font(T_LABEL)
-                    .color(pal.muted)
-                    .truncate(),
-            )
-            .child(
-                row()
-                    .gap(6.0)
-                    .flex_wrap()
-                    .child(
-                        btn("set-import", "Импорт файлов", false, pal)
-                            .child(icon_stroke(IC_IMPORT, pal.muted, 14.0))
-                            .on_press(|s: &mut State, tx: &mut Tx| {
-                                s.pick_files(tx);
-                                tx.instant();
-                            }),
-                    )
-                    .child(
-                        btn("set-scan", "Сканировать папку", false, pal)
-                            .child(icon_stroke(IC_SCAN, pal.muted, 14.0))
-                            .on_press(|s: &mut State, tx: &mut Tx| {
-                                s.scan_project();
-                                s.notify("Сканирую папку проекта…");
-                                tx.instant();
-                            }),
-                    ),
-            ),
-    );
-
     }
 
     if s.settings_tab == 1 {
@@ -2283,28 +2294,6 @@ fn settings_page(s: &State, pal: Pal) -> El {
                 .color(pal.muted)
                 .truncate(),
             )
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .flex_wrap()
-                    .items_center()
-                    .child(
-                        btn("llm-pick-cli", "llama-cli", false, pal).on_press(
-                            |s: &mut State, tx: &mut Tx| {
-                                s.pick_llm_cli(tx);
-                                tx.instant();
-                            },
-                        ),
-                    )
-                    .child(
-                        text(llm.local_cli.clone())
-                            .font(T_LABEL)
-                            .color(pal.muted)
-                            .truncate()
-                            .grow(1.0),
-                    ),
-            )
             .child(stepper(
                 "llm-threads",
                 "Потоки CPU",
@@ -2316,9 +2305,9 @@ fn settings_page(s: &State, pal: Pal) -> El {
             .child(
                 text(
                     "Любая GGUF-модель (до 1 млрд параметров — быстро на CPU; Qwen3-0.6B лучше \
-                     всего понимает русский). Скачанная модель сохраняется в папке данных \
-                     приложения. На Windows инференс идёт через llama-server рядом с llama-cli; \
-                     на Android локальный запуск GGUF пока недоступен — используйте облачный API.",
+                     всего понимает русский). Инференс встроен в приложение (llama.cpp) — один \
+                     и тот же путь на Windows и Android; модель скачивается в папку данных \
+                     приложения или выбирается файлом.",
                 )
                 .font(T_LABEL)
                 .color(pal.muted)
@@ -2514,7 +2503,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let split = s.wide && win_w >= 700.0 && !cfg!(target_os = "android");
 
     let mut root = col().key("root").w_full().h_full().fill(pal.bg);
-    if (split || s.tab == 0) && s.vis_mode != VisMode::None {
+    if s.vis_mode != VisMode::None {
         root = root.child(
             el()
                 .key("vis-bg")
@@ -2690,10 +2679,10 @@ fn md_inline(s: &str) -> String {
 const IC_CHECK: &str = "M5 12.5l4.5 4.5L19 7";
 
 /// Отрисовать Markdown в элементы интерфейса: заголовки, списки, чекбоксы, код, абзацы.
-pub fn md_view(md: &str, pal: Pal) -> El {
+pub fn md_view(md: &str, pal: Pal, toggle: Option<(&str, usize)>) -> El {
     let mut c = col().w_full().gap(5.0);
     let mut in_code = false;
-    for raw in md.lines() {
+    for (li, raw) in md.lines().enumerate() {
         let line = raw.trim_end();
         let t = line.trim_start();
         if t.starts_with("```") {
@@ -2723,40 +2712,66 @@ pub fn md_view(md: &str, pal: Pal) -> El {
         } else if let Some(h) = t.strip_prefix("# ") {
             c = c.child(text(md_inline(h)).font(T_H1).color(pal.text).wrap());
         } else if let Some(rest) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
-            c = c.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_start()
-                    .child(
-                        el()
-                            .size(16.0, 16.0)
-                            .radius(4.0)
-                            .border(1.5, pal.muted)
-                            .fill(Color::TRANSPARENT),
-                    )
-                    .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0)),
-            );
+            let mut r = row()
+                .key(format!("md-task-{li}"))
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(
+                    el()
+                        .size(16.0, 16.0)
+                        .radius(4.0)
+                        .border(1.5, pal.muted)
+                        .fill(Color::TRANSPARENT),
+                )
+                .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0));
+            if let Some((id, ridx)) = toggle {
+                let id = id.to_string();
+                r = r
+                    .role("checkbox")
+                    .label(md_inline(rest))
+                    .checked(false)
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.toggle_ai_checkbox(&id, ridx, li);
+                        tx.instant();
+                    });
+            }
+            c = c.child(r);
         } else if let Some(rest) = t
             .strip_prefix("- [x] ")
             .or_else(|| t.strip_prefix("- [X] "))
             .or_else(|| t.strip_prefix("* [x] "))
         {
-            c = c.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_start()
-                    .child(
-                        el()
-                            .size(16.0, 16.0)
-                            .radius(4.0)
-                            .fill(pal.accent)
-                            .center()
-                            .child(icon_stroke(IC_CHECK, Color::WHITE, 12.0)),
-                    )
-                    .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0)),
-            );
+            let mut r = row()
+                .key(format!("md-task-{li}"))
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(
+                    el()
+                        .size(16.0, 16.0)
+                        .radius(4.0)
+                        .fill(pal.accent)
+                        .center()
+                        .child(icon_stroke(IC_CHECK, Color::WHITE, 12.0)),
+                )
+                .child(text(md_inline(rest)).font(T_BODY).color(pal.text).wrap().grow(1.0));
+            if let Some((id, ridx)) = toggle {
+                let id = id.to_string();
+                r = r
+                    .role("checkbox")
+                    .label(md_inline(rest))
+                    .checked(true)
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.toggle_ai_checkbox(&id, ridx, li);
+                        tx.instant();
+                    });
+            }
+            c = c.child(r);
         } else if let Some(rest) = t
             .strip_prefix("- ")
             .or_else(|| t.strip_prefix("* "))

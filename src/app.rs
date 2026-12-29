@@ -296,6 +296,8 @@ pub struct State {
     pub dot_sphere: vis::DotSphereParams,
     /// Размытие «стекла» всплывающих окон, 0 — без размытия.
     pub blur: f32,
+    /// Размытие стекла карточки записи (отдельная настройка).
+    pub blur_detail: f32,
     /// «Длинный режим»: Общее слева, Записи и Настройки справа (широкое окно).
     pub wide: bool,
 }
@@ -384,7 +386,10 @@ impl Default for State {
             bands: [0.0; 3],
             sphere: cfg.sphere,
             dot_sphere: cfg.dots,
-            blur: cfg.blur.max(0.0),
+            blur: env_f32("DICTAPHONE_BLUR").unwrap_or(cfg.blur).max(0.0),
+            blur_detail: env_f32("DICTAPHONE_BLUR_DETAIL")
+                .unwrap_or(cfg.blur_detail)
+                .max(0.0),
             wide: cfg.wide,
         }
     }
@@ -642,6 +647,7 @@ impl State {
             sphere: self.sphere,
             dots: self.dot_sphere,
             blur: self.blur,
+            blur_detail: self.blur_detail,
             wide: self.wide,
             llm_engine: self.llm.engine.clone(),
             llm_cli: self.llm.local_cli.clone(),
@@ -1537,6 +1543,30 @@ impl State {
         self.notify("Итог сохранён");
     }
 
+    /// Переключить чекбокс `- [ ]` ↔ `- [x]` в Markdown-результате (строка `line_idx`).
+    pub fn toggle_ai_checkbox(&mut self, id: &str, result_idx: usize, line_idx: usize) {
+        let root = self.project_root();
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id)
+            && let Some(r) = item.ai_results.get_mut(result_idx)
+        {
+            let mut lines: Vec<String> = r.text.lines().map(|s| s.to_string()).collect();
+            if let Some(line) = lines.get_mut(line_idx) {
+                let t = line.trim_start();
+                let lead_len = line.len() - t.len();
+                let lead = line[..lead_len].to_string();
+                if let Some(rest) = t.strip_prefix("- [ ]") {
+                    *line = format!("{lead}- [x]{rest}");
+                } else if let Some(rest) = t.strip_prefix("- [x]").or_else(|| t.strip_prefix("- [X]")) {
+                    *line = format!("{lead}- [ ]{rest}");
+                }
+            }
+            r.text = lines.join("\n");
+            if let Err(e) = store::save_item_in(&root, item) {
+                self.notify(e);
+            }
+        }
+    }
+
     /// Удалить результат ИИ-действия.
     pub fn delete_ai_result(&mut self, id: &str, result_idx: usize) {
         let root = self.project_root();
@@ -2063,6 +2093,11 @@ fn import_one_bytes(
     Ok(item)
 }
 
+/// Отладочный override числовой настройки через переменную окружения.
+fn env_f32(key: &str) -> Option<f32> {
+    std::env::var(key).ok().and_then(|v| v.parse().ok())
+}
+
 /// Вызывается каждый кадр; возвращает true, если состояние изменилось.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -2071,8 +2106,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.tick();
     // визуализация видна на вкладке «Общее» или всегда в «длинном режиме» — рисуем каждый кадр
-    let split = s.wide && s.width >= 700.0 && !cfg!(target_os = "android");
-    if (split || s.tab == 0) && s.vis_mode != VisMode::None {
+    if s.vis_mode != VisMode::None {
         s.render_vis(now);
         tx.wake_after(Duration::from_millis(33));
     }
@@ -2244,6 +2278,12 @@ fn scene_lightsphere(s: &mut State) {
     s.tab = 0;
 }
 
+fn scene_detail_blur0(s: &mut State) {
+    scene_detail(s);
+    s.blur = 0.0;
+    s.blur_detail = 0.0;
+}
+
 fn scene_settings_ai(s: &mut State) {
     scene_settings(s);
     s.settings_tab = 1;
@@ -2287,6 +2327,7 @@ pub fn spec() -> AppSpec<State> {
             ("dots", scene_dots),
             ("setdots", scene_setdots),
             ("ai", scene_ai),
+            ("detail0", scene_detail_blur0),
             ("settings_ai", scene_settings_ai),
             ("light", scene_light),
             ("lightsphere", scene_lightsphere),

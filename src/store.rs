@@ -274,6 +274,9 @@ pub struct SettingsFile {
     /// Сила размытия «стекла» всплывающих окон (0 — выключено).
     #[serde(default = "default_blur")]
     pub blur: f32,
+    /// Отдельная сила размытия для карточки записи (расширенный просмотр).
+    #[serde(default = "default_blur")]
+    pub blur_detail: f32,
     /// «Длинный режим»: Общее слева, Записи и Настройки — справа (широкое окно).
     #[serde(default)]
     pub wide: bool,
@@ -360,6 +363,7 @@ impl Default for SettingsFile {
             sphere: crate::vis::SphereParams::default(),
             dots: crate::vis::DotSphereParams::default(),
             blur: default_blur(),
+            blur_detail: default_blur(),
             wide: true,
             custom_bg: default_custom_bg(),
             custom_accent: default_custom_accent(),
